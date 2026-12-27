@@ -19,16 +19,20 @@ import random
 import sqlite3
 import time
 import traceback
+from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
 
-from . import clock
+from . import clock, live
 from .browser import BrowserError, Browsers
 from .config import Config
 from .db import Database
 from .events import Bus
+from .language import tr
 from .media import DOCUMENT_TYPES, VIDEO_TYPES, MediaError, Pipeline
 from .phone import Phone, PhoneError
 from .platforms import DRIVERS
@@ -49,6 +53,7 @@ MAX_ATTEMPTS = 4
 RETRY_MINUTES = (2, 10, 30)
 JOB_TIMEOUT = 60 * 60  # plus the time that large files need
 WARM = timedelta(hours=3)
+KEEP_FREE = 10  # minutes before a post in which nothing else may start to use its account
 SETTINGS = {
     "grace_minutes": 90,  # how late a post may still go out after the server was off
     "timezone": "Europe/Berlin",
@@ -56,8 +61,30 @@ SETTINGS = {
     "notify_on": "problems",  # problems | all | never
     "cache_gb": 5,
     "pause": False,
+    "language": "",  # empty: that of the browser
+    "checkup": "never",  # never | weekly
+    "checkup_day": 0,  # 0 = Monday
+    "checkup_time": "10:00",
+}
+YOUR_TURN = "It is time: let Castwerk fill it in, check it, then press the button."
+ENDS = {  # what the log says at the end when there is no error
+    "done": "The post is online", "uncertain": "Nobody knows whether the post is online", "failed": "The post did not go out",
+    "missed": "The post was missed", "waiting": "The post waits for you",
 }
 FINAL = ("done", "failed", "uncertain", "missed", "cancelled")
+
+
+class Places(asyncio.Semaphore):
+    """How many may work at the same time, and how many wait for a place."""
+
+    waiting = 0
+
+    async def acquire(self) -> bool:
+        self.waiting += 1
+        try:
+            return await super().acquire()
+        finally:
+            self.waiting -= 1
 
 
 class Publisher:
@@ -69,13 +96,15 @@ class Publisher:
         self._notices: set[asyncio.Task] = set()  # asyncio itself only keeps weak references
         self._running: dict[int, asyncio.Task] = {}  # target id -> task
         self._busy_accounts: set[int] = set()
+        self._lent: set[int] = set()  # those of them that borrow() has taken
+        self._wanted: Counter[int] = Counter()  # how many times the user wants to use one of them right now
         self._warm: set[tuple[int, str]] = set()  # posts whose files are converted already
         self._warming: asyncio.Task | None = None
         self.beat = time.monotonic()  # the last sign of life of the main loop
         self._limits = {
-            "browser": asyncio.Semaphore(config.max_browsers),
-            "token": asyncio.Semaphore(4),
-            "phone": asyncio.Semaphore(1),
+            "browser": Places(config.max_browsers),
+            "token": Places(4),
+            "phone": Places(1),
         }
 
     def setting(self, key: str):
@@ -141,7 +170,7 @@ class Publisher:
         if self.setting("pause"):
             return
         due = self.db.all(
-            "SELECT t.*, a.platform, a.options AS account_options, a.status AS account_status FROM targets t"
+            "SELECT t.*, a.platform, a.options AS account_options, a.status AS account_status, p.valid_until FROM targets t"
             " JOIN accounts a ON a.id = t.account_id JOIN posts p ON p.id = t.post_id"
             " WHERE t.status='queued' AND t.due_at <= ? ORDER BY COALESCE(p.scheduled_at, t.due_at), t.id",
             clock.iso(now),
@@ -198,6 +227,9 @@ class Publisher:
                 hint="Castwerk was off or paused, or the account was in use. Publish it now or pick a new time.",
             )
             return
+        if target["valid_until"] and clock.iso(now) > target["valid_until"]:
+            self._finish(target["id"], "missed", error="This post was for your stream, and it could not go out in time", hint="Publish it now if it still fits.")
+            return
         if self.browsers.in_use(target["account_id"]):
             self._hold(target, "Waits until the window of this account is closed.")
             return
@@ -211,6 +243,12 @@ class Publisher:
             self._hand_over(target)
             return
         if wait := self._pace(target, driver.platform, options, now):
+            if target["valid_until"] and clock.iso(wait) > target["valid_until"]:
+                self._finish(
+                    target["id"], "missed", error="The limits in the settings of this account did not allow this post while your stream was on",
+                    hint="Publish it now if it still fits, or raise the limits.",
+                )
+                return
             moment = f"{wait.astimezone(clock.zone(self.setting('timezone'))):%Y-%m-%d %H:%M}"
             self.db.update("targets", target["id"], due_at=clock.iso(wait), hint="Waits because of the limits in the settings of this account.")
             self.log(target["id"], f"Waits until {moment} to respect the limits of this account")
@@ -273,6 +311,56 @@ class Publisher:
                 )
         self.bus.send("posts")
 
+    # ------------------------------------------------------------ everything that is not a post
+
+    def _due(self, account_id: int, minutes: int = 0) -> bool:
+        soon = clock.iso(clock.now() + timedelta(minutes=minutes))
+        return not self.setting("pause") and bool(
+            self.db.one("SELECT id FROM targets WHERE account_id=? AND status='queued' AND due_at <= ? LIMIT 1", account_id, soon)
+        )
+
+    def free(self, account_id: int, method: str) -> bool:
+        """Whether something else may use this account: no post works with it or needs it soon, and there is a place left."""
+        return account_id not in self._busy_accounts and account_id not in self._wanted and not self._limits[method].locked() and not self._due(account_id, KEEP_FREE)
+
+    def needed(self, account_id: int, method: str) -> bool:
+        """Whether a post or the user waits for what borrow() has taken."""
+        return self._limits[method].waiting > 0 or account_id in self._wanted or self._due(account_id)
+
+    @asynccontextmanager
+    async def for_the_user(self, account_id: int, seconds: float = 20) -> AsyncIterator[None]:
+        """The user wants to use this account now. Whoever has borrowed it gives it back, as for a post that is due, and
+        nobody borrows it again before the end of the block."""
+        self._wanted[account_id] += 1
+        try:
+            async with asyncio.timeout(seconds):
+                while account_id in self._lent:
+                    await asyncio.sleep(0.1)
+        except TimeoutError:
+            pass
+        try:
+            yield
+        finally:
+            self._wanted[account_id] -= 1
+            self._wanted += Counter()  # without the zeros
+
+    @asynccontextmanager
+    async def borrow(self, account_id: int, method: str) -> AsyncIterator[None]:
+        """Use an account that is free() for something else. Its posts wait meanwhile."""
+        if account_id in self._busy_accounts:
+            raise RuntimeError("this account is busy with another post or a check")
+        self._busy_accounts.add(account_id)
+        self._lent.add(account_id)
+        try:
+            self.bus.send("accounts")
+            async with self._limits[method]:
+                yield
+        finally:
+            self._busy_accounts.discard(account_id)
+            self._lent.discard(account_id)
+            self.bus.send("accounts")
+            self.wake()
+
     # ------------------------------------------------------------ one job
 
     def log(self, target_id: int, message: str, level: str = "info", shot: str = "") -> None:
@@ -289,12 +377,12 @@ class Publisher:
         self.db.update(
             "targets", target_id, status=status, url=url, error=error, hint=hint, shot=shot, finished_at=clock.iso(clock.now())
         )
-        self.log(target_id, error or f"Status: {status}", "error" if error else "info", shot)
+        self.log(target_id, error or ENDS.get(status, status), "error" if error else "info", shot)
         self._changed(target_id)
         self._notify_soon(target_id, status, url, error)
 
     def _hand_over(self, target: dict) -> None:
-        self.db.update("targets", target["id"], status="waiting", error="", hint="Ready for you: open it, check it, press the button.")
+        self.db.update("targets", target["id"], status="waiting", error="", hint=YOUR_TURN, shot="")
         self.log(target["id"], "It is time: waiting for you to finish this post")
         self._changed(target["id"])
         self._notify_soon(target["id"], "waiting", "", "")
@@ -320,23 +408,26 @@ class Publisher:
         if target is None:
             raise KeyError(target_id)
         if target_id in self._running or target["account_id"] in self._busy_accounts:
-            raise RuntimeError("this account is busy with another post")
+            raise RuntimeError("this account is busy with another post or a check")
         if self.db.one("SELECT platform FROM accounts WHERE id=?", target["account_id"])["platform"] not in DRIVERS:
             raise RuntimeError("this platform is not supported any more")
         self._launch(target_id, target["account_id"], mode)
 
     async def _files(self, kind, options: dict, shared: list[int], early: bool = False) -> list[File]:
         """The files of a post, converted to what the post type accepts."""
+        items = [self.db.one("SELECT * FROM media WHERE id=?", number) for number in (shared if options.get("media") is None else options["media"])]
+        if None in items:
+            raise MediaError("a file of this post was deleted from the media library")
+        return await self.convert(kind, options, items, early)
+
+    async def convert(self, kind, options: dict, items: list[dict], early: bool = False) -> list[File]:
         files, alts, rule = [], options.get("alt") or {}, kind.rule
-        for media_id in shared if options.get("media") is None else options["media"]:
-            item = self.db.one("SELECT * FROM media WHERE id=?", media_id)
-            if item is None:
-                raise MediaError("a file of this post was deleted from the media library")
+        for item in items:
             if not files:
                 rule = kind.rule.like(item)
             path = await self.pipeline.prepare(item, rule, options.get("fit") or "auto", early)
             suffix = path.suffix.lower()
-            files.append(File(path, "video" if suffix in VIDEO_TYPES else "document" if suffix in DOCUMENT_TYPES else "image", alts.get(str(media_id), "")))
+            files.append(File(path, "video" if suffix in VIDEO_TYPES else "document" if suffix in DOCUMENT_TYPES else "image", alts.get(str(item["id"]), "")))
         if rule.bind and files and all(file.kind == "image" for file in files):
             return [File(await self.pipeline.bind([file.path for file in files], rule), "document")]
         return files
@@ -345,6 +436,8 @@ class Publisher:
         kind = driver.platform.type(target["post_type"])
         if kind is None:
             raise DriverError(f"{driver.platform.name} has no post type called {target['post_type']}")
+        if post["status"] == "live":  # rehearsed before there is a stream that could tell its title
+            post, target = live.filled(post, target["options"], live.SAMPLE)[0], {**target, "options": live.filled(post, target["options"], live.SAMPLE)[1]}
         options = driver.platform.options(kind, account["options"], target["options"])
         files = await self._files(kind, options, post["media"])
         target_id = target["id"]
@@ -383,6 +476,8 @@ class Publisher:
         self._changed(target_id)
         kind = driver.platform.type(target["post_type"])
         method = (kind.method if kind else "") or driver.platform.method
+        if method == "phone" or mode == "assist":
+            self._displace(target_id, account["id"], method)
         try:
             job = await self._job(target, account, post, driver, mode)
             async with self._limits[method]:
@@ -391,8 +486,9 @@ class Publisher:
             shot = getattr(stop, "shot", "")
             self._works(account["id"])
             if mode == "rehearse":
-                self.db.update("targets", target_id, status=before, resume="", shot=shot)
-                self.log(target_id, "Rehearsal passed: everything is filled in, nothing was sent", "success", shot)
+                passed = "Rehearsal passed: everything is filled in, nothing was sent"
+                self.db.update("targets", target_id, status=self._resume(target_id, before), resume="", hint=passed, shot=shot)
+                self.log(target_id, passed, "success", shot)
             else:
                 self.db.update(
                     "targets", target_id, status="waiting", resume="", shot=shot,
@@ -401,7 +497,7 @@ class Publisher:
                 self.log(target_id, "Filled in, waiting for you to press the button", "success", shot)
             self._changed(target_id)
         except asyncio.CancelledError:
-            self._interrupted(target_id, before if mode != "auto" else "queued")
+            self._interrupted(target_id, self._resume(target_id, before) if mode != "auto" else "queued")
             raise
         except Exception as error:
             self._failed(target_id, account, error, mode, before, attempts)
@@ -420,6 +516,26 @@ class Publisher:
             self._finish(target_id, "done", url=result.url, hint=" ".join(result.warnings))
             self._works(account["id"])
 
+    def _displace(self, target_id: int, account_id: int, method: str) -> None:
+        """What was filled in for another post gives way to this one. Whoever opens the window for that post would press the
+        button of the wrong one."""
+        for other in self.db.all(
+            "SELECT t.id, t.account_id, t.post_type, a.platform FROM targets t JOIN accounts a ON a.id=t.account_id"
+            " WHERE t.status='waiting' AND t.shot<>'' AND t.id<>?", target_id,
+        ):
+            driver = DRIVERS.get(other["platform"])
+            kind = driver.platform.type(other["post_type"]) if driver else None
+            if not kind or (kind.method or driver.platform.method) != method:
+                continue
+            if other["account_id"] == account_id or method == "phone" and self.phone.of(other["account_id"]).address == self.phone.of(account_id).address:
+                self.db.update("targets", other["id"], shot="", hint=YOUR_TURN)
+                self._changed(other["id"])
+
+    def _resume(self, target_id: int, before: str) -> str:
+        """What comes after a rehearsal. The stream may have started in the middle of it, then the post is due now."""
+        row = self.db.one("SELECT resume FROM targets WHERE id=?", target_id)
+        return row["resume"] if row and row["resume"] else before
+
     def _works(self, account_id: int) -> None:
         """The driver reached its goal, so the account is signed in, whatever an earlier check said."""
         if self.db.run("UPDATE accounts SET status='connected', status_note='' WHERE id=? AND (status<>'connected' OR status_note<>'')", account_id):
@@ -432,21 +548,32 @@ class Publisher:
         else:
             self.db.update("targets", target_id, status=back_to, resume="")
 
-    def _failed(self, target_id: int, account: dict, error: Exception, mode: str, before: str, attempts: int) -> None:
-        shot, hint = getattr(error, "shot", ""), getattr(error, "hint", "")
+    def explain(self, what: str, account: dict, error: Exception) -> tuple[str, str]:
+        """What to tell the user: (message, hint). An account that needs them is marked."""
+        hint = getattr(error, "hint", "")
         message = str(error).strip() or ("this took too long" if isinstance(error, TimeoutError) else type(error).__name__)
         known = isinstance(error, (DriverError, MediaError, BrowserError, PhoneError))
         if not known:
-            LOG.error("target %s failed: %s", target_id, self.vault.hide("".join(traceback.format_exception(error)), account["secrets"]))
+            LOG.error("%s failed: %s", what, self.vault.hide("".join(traceback.format_exception(error)), account["secrets"]))
             message = self.vault.hide(message.splitlines()[0], account["secrets"])[:300]
             if type(error) is not RuntimeError:  # drivers raise that one with a sentence for the user
                 message = f"{type(error).__name__}: {message}"
         if isinstance(error, (NeedsLogin, NeedsHuman)):
             self.db.update("accounts", account["id"], status="needs_login", status_note=message)
             self.bus.send("accounts")
-            hint = hint or "Open the account, finish what the page asks for, then try again."
+            driver = DRIVERS.get(account["platform"])
+            by_key = driver is not None and driver.platform.method == "token"
+            hint = hint or (
+                "Enter a new key in the settings of this account, then try again." if by_key
+                else "Open the account, finish what the page asks for, then try again."
+            )
+        return message, hint
+
+    def _failed(self, target_id: int, account: dict, error: Exception, mode: str, before: str, attempts: int) -> None:
+        shot = getattr(error, "shot", "")
+        message, hint = self.explain(f"target {target_id}", account, error)
         if mode != "auto":
-            self.db.update("targets", target_id, status=before, resume="", error=message, hint=hint, shot=shot)
+            self.db.update("targets", target_id, status=self._resume(target_id, before), resume="", error=message, hint=hint, shot=shot)
             self.log(target_id, message, "error", shot)
             self._changed(target_id)
             return
@@ -470,6 +597,17 @@ class Publisher:
 
     # ------------------------------------------------------------ notifications
 
+    def tell(self, text: str) -> None:
+        """Something that is not about one post."""
+        if self.setting("notify_url") and self.setting("notify_on") != "never":
+            task = asyncio.get_running_loop().create_task(send_notification(self.setting("notify_url"), tr(text, self.language())))
+            self._notices.add(task)
+            task.add_done_callback(self._notices.discard)
+
+    def language(self) -> str:
+        """For everything that nobody has asked for right now."""
+        return self.setting("language") or self.db.setting("seen_language", "en")
+
     def _notify_soon(self, target_id: int, status: str, url: str, error: str) -> None:
         wanted = self.setting("notify_on")
         address = self.setting("notify_url")
@@ -484,10 +622,13 @@ class Publisher:
             " JOIN accounts a ON a.id=t.account_id WHERE t.id=?", target_id,
         )
         name = ((row["title"] or row["text"]).strip() or "Post").splitlines()[0][:80]
-        words = {"done": "is online", "waiting": "is ready for you to finish", "failed": "failed", "uncertain": "needs a look: it may be online", "missed": "was missed"}
+        words = {
+            "done": "is online", "waiting": "waits for you: Castwerk fills it in, you press the button", "failed": "failed",
+            "uncertain": "needs a look: it may be online", "missed": "was missed",
+        }
         text = f"{name} → {row['label']} ({row['platform']}) {words.get(status, status)}"
         text += f"\n{error}" if error else f"\n{url}" if url else ""
-        task = loop.create_task(send_notification(address, text))
+        task = loop.create_task(send_notification(address, tr(text, self.language())))
         self._notices.add(task)
         task.add_done_callback(self._notices.discard)
 

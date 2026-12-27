@@ -74,6 +74,8 @@ export type Account = {
   has_secrets: boolean
   window: boolean
   busy: boolean
+  /** By the check-up, so it is busy but nothing goes out */
+  checking: boolean
 }
 export type Slot = { weekday: number; time: string }
 export type Snippet = { id: number; name: string; text: string }
@@ -90,6 +92,8 @@ export type Media = {
   has_audio: number
   /** Of a PDF */
   pages: number
+  /** Made with the picture editor, which can open it again */
+  design: string
   created_at: string
 }
 export type TargetStatus =
@@ -108,8 +112,11 @@ export type Target = {
   error: string
   hint: string
   shot: string
+  /** While it is only rehearsed or filled in: the status it goes back to */
+  resume: string
 }
-export type PostState = 'draft' | 'scheduled' | 'running' | 'done' | 'failed' | 'uncertain' | 'waiting' | 'missed' | 'cancelled'
+/** 'live': waits until the stream starts */
+export type PostState = 'draft' | 'live' | 'scheduled' | 'running' | 'done' | 'failed' | 'uncertain' | 'waiting' | 'missed' | 'cancelled'
 export type Post = {
   id: number
   brand_id: number
@@ -117,7 +124,8 @@ export type Post = {
   text: string
   link: string
   media: number[]
-  status: 'draft' | 'scheduled'
+  status: 'draft' | 'live' | 'scheduled'
+  on_live: '' | 'once' | 'always'
   state: PostState
   scheduled_at: string | null
   timezone: string
@@ -134,11 +142,21 @@ export type Settings = {
   notify_on: 'problems' | 'all' | 'never'
   cache_gb: number
   pause: boolean
+  /** '' is that of the browser */
+  language: '' | 'en' | 'de'
+  checkup: 'never' | 'weekly'
+  /** 0 = Monday */
+  checkup_day: number
+  checkup_time: string
 }
 export type State = {
   /** true until a password was chosen */
   setup: boolean
   signed_in: boolean
+  /** The one of the settings, or '' for that of the browser */
+  language: string
+  /** Changes with every restore, see installation.ts */
+  installation?: string
   version?: string
   browser?: boolean
   sandbox?: boolean | null
@@ -150,4 +168,25 @@ export type State = {
 export type LogLine = { id: number; at: string; level: 'info' | 'warning' | 'error' | 'success'; message: string; shot: string }
 export type Check = { account_id: number; post_type: string; errors: string[]; notes: string[] }
 export type PhoneState = { address: string; own: boolean; connected: boolean; model: string; android: string; error: string }
-export type ApiKey = { id: number; name: string; ending: string; created_at: string; used_at: string | null }
+export type LiveState = {
+  twitch: { connected: boolean; login: string; error: string; ready: boolean; code: string; url: string; code_error: string }
+  /** How many scripts for OBS were made */
+  scripts: number
+  live: boolean
+  waiting: boolean
+  note: string
+  title: string
+  fired: string
+  /** Minutes to wait before posting */
+  delay: number
+  /** Hours until a start counts as a new stream */
+  again: number
+  /** A start in OBS only counts once Twitch shows it too */
+  confirm: boolean
+  /** OBS has reported something at least once */
+  heard: boolean
+  /** Examples for {title}, {game}, {channel} and {link} */
+  sample: Record<string, string>
+  posts: number
+}
+export type ApiKey = { id: number; name: string; ending: string; scope: '' | 'live'; created_at: string; used_at: string | null }
