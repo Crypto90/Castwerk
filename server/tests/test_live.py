@@ -897,8 +897,14 @@ async def test_one_connection_for_all_projects_from_before(three, twitch):
     await three.all(5)
     assert sorted(sent["text"] for sent in three.out) == ["1: Winter special", "2: Winter special", "3: Winter special"]
     assert watchers.of(1).twitch.account["refresh"] == twitch.refresh  # renewed once for all, because the way to it works only once
+    twitch.dead = True  # Twitch has ended the connection. The page only offers to disconnect it, and then to connect it again
     watchers.of(1).disconnect()
     assert [watchers.of(brand).public()["twitch"]["connected"] for brand in (1, 2, 3)] == [False, True, True]
+    twitch.dead = False
+    await linked(watchers.of(1))
+    assert three.db.of(1).setting("twitch_shared") and not watchers.of(1)._own.account
+    assert all(watchers.of(brand).twitch.account["refresh"] == twitch.refresh for brand in (1, 2, 3))
+    watchers.of(1).disconnect()
     await linked(watchers.of(2))  # the same channel once more
     assert three.db.of(2).setting("twitch_shared") and watchers.of(3).twitch.account["refresh"] == twitch.refresh
     before = watchers.of(3).twitch.account
@@ -948,3 +954,19 @@ async def test_a_script_that_is_gone_is_not_heard_any_more(desk):
     assert desk.watcher.public()["heard"]
     desk.db.run("DELETE FROM api_keys")
     assert not desk.watcher.public()["heard"]
+
+
+async def test_one_refusal_counts_once_for_all_projects(three, twitch):
+    """They ask at the same moment. Only when Twitch goes on refusing it is time to connect it again."""
+    three.db.set_setting("twitch", three.vault.seal({"user_id": "77", "login": "mia", "access": "old", "refresh": "old", "client_id": APP}))
+    for name in ("Fourth", "Fifth"):
+        three.db.of(three.db.insert("brands", name=name, created_at="now")).set_setting("twitch_shared", True)
+    twitch.dead = True
+    for _ in range(3):
+        for brand in range(1, 6):
+            await three.watchers.of(brand).look()
+        three.time += timedelta(minutes=5)
+    assert not three.told and three.watchers.of(1).twitch._failed == 3
+    for brand in range(1, 6):
+        await three.watchers.of(brand).look()
+    assert len(three.told) == 5 and "connect it again" in three.told[0]

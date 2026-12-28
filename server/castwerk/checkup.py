@@ -516,14 +516,11 @@ class Checkup:
     def _tell(self, report: list[tuple[Item, str, str]]) -> None:
         """One message for each project, about its own accounts only."""
         accounts = {account["id"]: account for account in self._accounts()}
-        projects = self.db.all("SELECT id, name FROM brands ORDER BY id")
-        for project in projects:
+        for project in self.db.all("SELECT id FROM brands ORDER BY id"):
             results = [(accounts[item.account_id], item.post_type, status, message) for item, status, message in report
                        if item.account_id in accounts and accounts[item.account_id]["brand_id"] == project["id"]]
             if results and (text := self._summary(project["id"], results)):
-                # Several projects may send to the same address.
-                name = f"{project['name']}: " if len(projects) > 1 else ""
-                self.publisher.tell(project["id"], name + text)
+                self.publisher.tell(project["id"], text)
 
     def _summary(self, project: int, results: list[tuple[dict, str, str, str]]) -> str:
         """What to say about these (account, post type, status, message), or nothing when nobody wants to hear it."""

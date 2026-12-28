@@ -193,6 +193,7 @@ SCHEMA = [
     INSERT INTO brand_settings(brand_id, key, value)
         SELECT b.id, s.key, s.value FROM brands b JOIN settings s
         ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
+    INSERT INTO brand_settings(brand_id, key, value) SELECT b.id, 'notify_by', u.id FROM brands b JOIN users u JOIN settings s ON s.key='notify_url';
     -- There was one connection to Twitch for all brands. It stays that way until one of them gets its own, see live.py
     INSERT INTO brand_settings(brand_id, key, value) SELECT b.id, 'twitch_shared', 'true' FROM brands b JOIN settings s ON s.key='twitch';
     DELETE FROM settings WHERE key IN (

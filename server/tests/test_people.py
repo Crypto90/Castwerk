@@ -480,7 +480,8 @@ def test_an_older_installation_keeps_everything(tmp_path):
         assert (settings.setting("notify_url"), settings.setting("live_delay")) == ("https://ntfy.example/x", 5)
         assert settings.setting("live_memory")["fired"] == "2026-01-01T00:00:00Z"
     assert db.setting("twitch") == "sealed" and all(db.of(brand).setting("twitch_shared") and db.of(brand).setting("twitch") is None for brand in (1, 2))
-    assert db.one("SELECT created_by FROM posts")["created_by"] == 1
+    assert db.one("SELECT created_by, released_by FROM posts") == {"created_by": 1, "released_by": 1}
+    assert db.of(1).setting("notify_by") == db.of(2).setting("notify_by") == 1  # so the messages stop when this person goes
     assert db.setting("password") is None and db.setting("timezone") == "UTC"
     # Some tables were copied on the way. Everything that belongs to them is still there, and still belongs to them.
     assert db.all("PRAGMA foreign_key_check") == [] and db.one("PRAGMA foreign_keys")["foreign_keys"] == 1
@@ -634,7 +635,7 @@ async def test_messages_stop_with_the_manager_who_has_entered_the_address(office
     if change == "make an owner":
         assert len(sent) == 3 and shown
     else:
-        assert sent == ["before"] and shown == ""  # so the owner sees that there is none
+        assert sent == ["My brand: before"] and shown == ""  # so the owner sees that there is none
         await refused(office.ask("owner", "POST", f"{path}/test", {}), 409, "enter an address first")
 
 

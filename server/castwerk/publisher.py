@@ -631,7 +631,9 @@ class Publisher:
         return self.db.of(brand_id).setting(key, BRAND_SETTINGS[key])
 
     def tell(self, brand_id: int, text: str) -> None:
-        """Something about a project that is not about one post."""
+        """Something about a project that is not about one post. Several projects may send to the same address."""
+        names = {row["id"]: row["name"] for row in self.db.all("SELECT id, name FROM brands")}
+        text = f"{names.get(brand_id, '')}: {text}" if len(names) > 1 else text
         if self.address(brand_id) and self.brand_setting(brand_id, "notify_on") != "never":
             self._send(brand_id, text)
 

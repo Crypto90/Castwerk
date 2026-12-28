@@ -1236,3 +1236,14 @@ async def test_a_slow_server_only_holds_up_its_own_project(station):
     release.set()
     await station.idle()
     assert all(station.target(target)["status"] == "done" for target in slow)
+
+
+async def test_a_message_says_for_which_project(station, mailbox):
+    """All of them may go to the same address."""
+    station.db.of(1).set_setting("notify_url", "https://ntfy.example/x")
+    station.publisher.tell(1, "alone")
+    station.db.insert("brands", name="Second", created_at="now")
+    station.publisher.tell(1, "one of two")
+    await asyncio.gather(*station.publisher._notices)
+    name = station.db.one("SELECT name FROM brands WHERE id=1")["name"]
+    assert [request.content.decode() for request in mailbox] == ["alone", f"{name}: one of two"]

@@ -133,6 +133,7 @@ class Twitch:
         self.store, self.vault = store, vault
         self._lock = asyncio.Lock()
         self._checked, self._failed = 0.0, 0
+        self._refused = ""  # when Twitch did not renew it for the last time
         self.error = ""
 
     # ------------------------------------------------------------ what is stored
@@ -228,7 +229,9 @@ class Twitch:
         if "secret" in str(answer.get("message", "")):
             raise Disconnected("this app is of the type “Confidential”: enter its secret too, or register one of the type “Public”")
         # Twitch once said this to everybody for three days, although nothing was wrong. So nothing is thrown away here.
-        self._failed += 1
+        now = clock.now()
+        if not self._refused or now - clock.parse(self._refused) > timedelta(seconds=POLL):  # several projects may have asked at the same moment
+            self._failed, self._refused = self._failed + 1, clock.iso(now)
         raise (Disconnected if self._failed > 3 else TwitchError)("Twitch does not renew the connection. If this goes on, connect it again")
 
     async def stream(self) -> dict | None:
@@ -594,12 +597,15 @@ class Watcher:
     async def _finish(self, client_id: str, secret: str, code: dict) -> None:
         try:
             done = await self._own.finish(client_id, secret, code)
-            if done and (shared := self.twitch) is not self._own:
+            if done and self._shared:
                 account = self._own.account
-                if shared.account.get("user_id") == account["user_id"]:  # the same channel once more, for all who share it
-                    shared.renew(account)
+                if self._shared.account.get("user_id") == account["user_id"]:
+                    # The same channel once more, for all who share it. This project may have left them a moment ago: the page only
+                    # offers to connect Twitch after it was disconnected.
+                    self._shared.renew(account)
                     self._own.forget()
-                else:
+                    self.store.set_setting("twitch_shared", True)
+                elif self.twitch is not self._own:
                     self._leave()
             self.code = {} if done else {"code": "", "url": "", "error": "the code has expired, start again"}
         except TwitchError as error:
