@@ -1,6 +1,6 @@
-# Castwerk
+![Castwerk: your own broadcasting station for social media](docs/images/hero.png)
 
-Your own broadcasting station for social media. Write a post once, choose accounts, pick a time. Castwerk runs at home
+Write a post once, choose accounts, pick a time. Castwerk runs at home
 in one container, posts to 16 platforms by itself, and costs nothing: no subscription, no paid API, no account limit.
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/K3K314GUP)
@@ -25,6 +25,8 @@ in one container, posts to 16 platforms by itself, and costs nothing: no subscri
 | ![Writing a post](docs/images/composer.png) | ![The picture editor with a stream plan](docs/images/editor.png) | ![Accounts in dark mode](docs/images/accounts-dark.png) | ![The planner on a phone](docs/images/phone.png) |
 
 ## What it can post
+
+![One post from the planner goes out as a story, a square and a wide picture](docs/images/everywhere.png)
 
 | Platform | What | How | By default |
 |---|---|---|---|
@@ -232,3 +234,5 @@ The original scripts of this project are in [`legacy/`](legacy/), and [docs/AUDI
 ## License
 
 [Apache-2.0](LICENSE). Notices of other projects are in [THIRD_PARTY.md](THIRD_PARTY.md). Castwerk is not connected to any of the platforms it posts to.
+
+![The signal of Castwerk reaches 16 platforms. Write once. Free, at home.](docs/images/footer.png)
