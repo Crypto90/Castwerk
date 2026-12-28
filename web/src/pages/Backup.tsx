@@ -18,7 +18,8 @@ type Overview = {
   /** Until the pause ends. Without `made_at`, somebody has brought back the state that was kept. */
   restored: { made_at: string | null; missed: number } | null
 }
-type Kept = { size: number; accounts: number; posts: number }
+/** `owners`: who can sign in there. Empty before version 0.2, when there was only a password. */
+type Kept = { size: number; accounts: number; posts: number; owners: string[] }
 /** `made_by` is empty when only one person could sign in, and missing in files of version 0.1. */
 type Manifest = { made_at: string; made_by?: string; castwerk: string; media: boolean; size: number; accounts: number; posts: number }
 type Answer = {
@@ -79,7 +80,11 @@ export function Backup() {
     setBusy(false)
   }
   const goBack = async () => {
-    if (!confirm(t('Bring back the kept state? Castwerk restarts with it and is paused afterwards. What is here now is kept in its place, but posts and designs that you have not saved are lost.'))) return
+    const owners = overview?.before?.owners ?? []
+    const same = !several && owners.length === 1 && owners[0] === store.me.name
+    const who = same ? '' : owners.length ? t('Afterwards only the people who were there then can sign in, with their passwords of that time. Owner: {names}.', { names: owners.join(', ') })
+      : t('It is from before version 0.2: afterwards you sign in with the password of that time, and the people you have invited since then are not there.')
+    if (!confirm(`${t('Bring back the kept state? Castwerk restarts with it and is paused afterwards. What is here now is kept in its place, but posts and designs that you have not saved are lost.')}${who && `\n\n${who}`}`)) return
     setGoing(true)
     await act(async () => {
       const answer = { ...(await ask<Answer>('/backup/before')), old: true }
@@ -125,7 +130,7 @@ export function Backup() {
       )}
       {overview?.before != null && (
         <div className="row wrap">
-          <p className="grow small muted" style={{ minWidth: 220 }}>{t('The state that was replaced last is still kept. Accounts: {accounts}, posts: {posts}, size: {size}.', { ...overview.before, size: bytes(overview.before.size) })}</p>
+          <p className="grow small muted" style={{ minWidth: 220 }}>{t('The state that was replaced last is still kept. Accounts: {accounts}, posts: {posts}, size: {size}.', { accounts: overview.before.accounts, posts: overview.before.posts, size: bytes(overview.before.size) })}</p>
           <button type="button" className="btn small" disabled={going} onClick={goBack}>{going ? t('Preparing …') : t('Bring back the kept state')}</button>
           <button type="button" className="btn small quiet danger" disabled={going} onClick={forget}>{t('Delete the kept state')}</button>
         </div>

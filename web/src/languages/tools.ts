@@ -66,6 +66,8 @@ export const tools = {
   'If the backup came from another computer, make sure that Castwerk is switched off there. Look through the planner, then end the pause.': 'Kam die Sicherung von einem anderen Computer, dann sorge dafür, dass Castwerk dort ausgeschaltet ist. Sieh den Planer durch und beende danach die Pause.',
   'The state that was replaced last is still kept. Accounts: {accounts}, posts: {posts}, size: {size}.': 'Der Stand, der zuletzt ersetzt wurde, ist noch da. Konten: {accounts}, Beiträge: {posts}, Größe: {size}.',
   'Bring back the kept state': 'Aufgehobenen Stand zurückholen',
+  'Afterwards only the people who were there then can sign in, with their passwords of that time. Owner: {names}.': 'Danach können sich nur die Leute anmelden, die es damals gab, mit ihren Passwörtern von damals. Admin: {names}.',
+  'It is from before version 0.2: afterwards you sign in with the password of that time, and the people you have invited since then are not there.': 'Er ist von vor Version 0.2: Danach meldest du dich mit dem Passwort von damals an, und wen du seitdem eingeladen hast, gibt es dort nicht.',
   'Bring back the kept state? Castwerk restarts with it and is paused afterwards. What is here now is kept in its place, but posts and designs that you have not saved are lost.': 'Den aufgehobenen Stand zurückholen? Castwerk startet damit neu und ist danach pausiert. Was jetzt hier ist, wird stattdessen aufgehoben. Beiträge und Bilder, die du noch nicht gespeichert hast, gehen verloren.',
   'Delete the kept state': 'Aufgehobenen Stand löschen',
   'Delete the kept state? Then there is no way back to it.': 'Den aufgehobenen Stand löschen? Dann kannst du nicht mehr zu ihm zurück.',

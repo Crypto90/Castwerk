@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import re
 import secrets
 import shlex
@@ -27,11 +28,14 @@ FOLDER = "/sdcard/Pictures/Castwerk"
 ADDRESS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:\d{1,5})?$")
 
 
+LOG = logging.getLogger("castwerk")
+
+
 class PhoneError(Exception):
     """Nothing was published."""
 
     retry = True
-    hint = "Check that the phone is on, unlocked and in the same network, then connect it again under Settings."
+    hint = "Check that the phone is on, unlocked and in the same network. If that does not help, the owner has to connect it again under Settings."
 
 
 class Phone:
@@ -88,7 +92,8 @@ class Phone:
             await process.wait()
             raise PhoneError("the phone does not answer") from error
         if process.returncode:
-            message = (err or out).decode(errors="replace").strip().splitlines()
+            # Without the address: everybody in the project reads this, and it is one in the network of the owner.
+            message = (err or out).decode(errors="replace").strip().replace(serial or "\0", "phone").splitlines()
             raise PhoneError(f"adb: {message[-1][:200] if message else 'failed'}")
         return out
 
@@ -120,7 +125,8 @@ class Phone:
             raise PhoneError("no phone is connected yet")
         answer = (await self._adb("connect", self.address, timeout=20)).decode(errors="replace")
         if "connected to" not in answer:
-            raise PhoneError(f"the phone cannot be reached: {answer.strip()[:200]}")
+            LOG.info("adb connect: %s", answer.strip()[:200])
+            raise PhoneError("the phone cannot be reached")
         state = (await self._adb("get-state", timeout=20, serial=self.address)).decode().strip()
         if state != "device":
             raise PhoneError(f"the phone is {state}: confirm the question on its screen")

@@ -659,7 +659,7 @@ async def test_only_as_many_browsers_as_allowed(station, monkeypatch):
 
 @pytest.mark.parametrize("change", ["delete", "edit", "cancel", "move", "account"])
 async def test_changed_between_the_decision_and_the_start(station, change):
-    """SQLite gives the number of a deleted row to the next one, so an edited post can take the place of the old one."""
+    """An edited post gets new targets, so the publisher finds nothing under the number it wanted to start."""
     account = station.account()
     target = station.post(account)
     station.publisher.tick()
@@ -673,11 +673,12 @@ async def test_changed_between_the_decision_and_the_start(station, change):
     else:
         station.db.run("DELETE FROM targets")
         if change == "edit":
-            assert station.db.insert("targets", post_id=1, account_id=account, post_type="post", status="queued", due_at=later) == target
+            edited = station.db.insert("targets", post_id=1, account_id=account, post_type="post", status="queued", due_at=later)
+            assert edited != target
     await station.idle()
     assert not station.calls and not station.publisher._busy_accounts
     if change == "edit":
-        assert station.target(target)["status"] == "queued" and station.target(target)["attempts"] == 0
+        assert station.target(edited)["status"] == "queued" and station.target(edited)["attempts"] == 0
 
 
 # ---------------------------------------------------------------- one bad post does not stop the others

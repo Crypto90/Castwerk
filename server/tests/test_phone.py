@@ -185,8 +185,10 @@ async def test_forget_the_phone(phone, adb):
 @pytest.mark.parametrize(("answers", "words"), [
     ({"connect": "failed to connect to 192.168.1.20:5555"}, "cannot be reached"), ({"get-state": "unauthorized"}, "confirm the question"),
     ({"get-state": [1, "error: device offline"]}, "device offline"),
+    ({"get-state": [1, "error: device '192.168.1.20:5555' not found"]}, "device 'phone' not found"),
 ])
 async def test_a_phone_that_is_not_ready(phone, adb, answers, words):
+    """The address is not in what everybody in the project reads."""
     adb.answers.update(answers)
     adb.answer()
     state = await phone.state()

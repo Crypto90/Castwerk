@@ -152,7 +152,7 @@ SCHEMA = [
     """
     -- Who may sign in, and what for, see people.py. Without a password somebody is invited, but has not chosen one yet.
     CREATE TABLE users (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE COLLATE NOCASE,
         password TEXT NOT NULL DEFAULT '',
         owner INTEGER NOT NULL DEFAULT 0,
@@ -182,20 +182,20 @@ SCHEMA = [
     ALTER TABLE brands ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
 
     INSERT INTO users(name, password, owner, language, created_at)
-        SELECT 'Owner', json_extract(value, '$'), 1,
+        SELECT CASE WHEN (SELECT value FROM settings WHERE key='language')='"de"' THEN 'Admin' ELSE 'Owner' END, json_extract(value, '$'), 1,
             COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='language'), ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
         FROM settings WHERE key='password' AND json_type(value)='text';
     UPDATE sessions SET user_id=(SELECT MIN(id) FROM users);
     UPDATE api_keys SET user_id=(SELECT MIN(id) FROM users);
     INSERT INTO brand_settings(brand_id, key, value)
         SELECT b.id, s.key, s.value FROM brands b JOIN settings s
-        ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory');
+        ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
     -- The connection to Twitch renews itself with a token that works only once, so it can only move to one project
     INSERT INTO brand_settings(brand_id, key, value)
         SELECT COALESCE((SELECT brand_id FROM posts WHERE status='live' ORDER BY id LIMIT 1), (SELECT MIN(id) FROM brands)), key, value
         FROM settings WHERE key='twitch' AND EXISTS (SELECT 1 FROM brands);
     DELETE FROM settings WHERE key IN (
-        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'twitch');
+        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'twitch', 'checkup_last');
     -- A file belongs to the project that used it first. Others that use it can see it all the same.
     UPDATE media SET brand_id=COALESCE(
         (SELECT p.brand_id FROM posts p WHERE EXISTS (SELECT 1 FROM json_each(p.media) WHERE json_each.value=media.id)
@@ -216,6 +216,12 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     return record
 
 
+PEOPLE = 7  # the step that brought them
+# A number that was deleted must not be given to something new. Otherwise what still waits for the old one, or an open page, would
+# mean the new one, which may belong to another project.
+ONCE = ("brands", "accounts", "posts", "targets", "snippets", "api_keys")
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self._lock = threading.RLock()
@@ -223,16 +229,33 @@ class Database:
         self._con = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._con.row_factory = sqlite3.Row
         self._con.execute("PRAGMA journal_mode=WAL")
-        self._con.execute("PRAGMA foreign_keys=ON")
         self._con.execute("PRAGMA busy_timeout=5000")
         self._migrate()
+        self._con.execute("PRAGMA foreign_keys=ON")
 
     def _migrate(self) -> None:
         version = self._con.execute("PRAGMA user_version").fetchone()[0]
         if version > len(SCHEMA):
             raise RuntimeError("this data directory was written by a newer Castwerk version")
+        self._con.execute("PRAGMA foreign_keys=OFF")  # to replace a table without losing what refers to it
         for number, script in enumerate(SCHEMA[version:], start=version + 1):
-            self._con.executescript(f"BEGIN;{script};PRAGMA user_version={number};COMMIT;")
+            self._con.executescript(f"BEGIN;{script};")
+            for table in ONCE if number == PEOPLE else ():
+                self._count_on(table)
+            self._con.execute(f"PRAGMA user_version={number}")
+            self._con.execute("COMMIT")
+
+    def _count_on(self, table: str) -> None:
+        """SQLite can only do this while a table is created, so it is copied."""
+        parts = self._con.execute("SELECT type, sql FROM sqlite_master WHERE tbl_name=? AND sql IS NOT NULL", (table,)).fetchall()
+        create = next(sql for kind, sql in parts if kind == "table")
+        columns = create[create.index("(") :].replace("INTEGER PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT", 1)
+        self._con.execute(f"CREATE TABLE new_{table} {columns}")
+        self._con.execute(f"INSERT INTO new_{table} SELECT * FROM {table}")
+        self._con.execute(f"DROP TABLE {table}")
+        self._con.execute(f"ALTER TABLE new_{table} RENAME TO {table}")
+        for sql in (sql for kind, sql in parts if kind != "table"):
+            self._con.execute(sql)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

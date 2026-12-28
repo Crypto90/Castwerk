@@ -1,6 +1,6 @@
 [project]
 name = "castwerk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Your own self-hosted social media broadcasting station"
 requires-python = ">=3.12"
 license = "Apache-2.0"

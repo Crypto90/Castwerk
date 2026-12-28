@@ -209,9 +209,9 @@ async def test_login_limit(client, monkeypatch):
     monkeypatch.setattr("castwerk.people.check_password", lambda given, _stored: given == PASSWORD)  # the real one takes its time on purpose
     for _ in range(7):
         await refused(client.post("/api/login", json={"password": "guess"}), 401)
-    await ok(client.post("/api/login", json={"password": PASSWORD}))  # a success starts the count again
-    for _ in range(8):
-        await refused(client.post("/api/login", json={"password": "guess"}), 401)
+    for _ in range(3):
+        await ok(client.post("/api/login", json={"password": PASSWORD}))  # a right one does not count, and does not forgive the wrong ones
+    await refused(client.post("/api/login", json={"password": "guess"}), 401)
     await refused(client.post("/api/login", json={"password": PASSWORD}), 429, "five minutes")
     later = app_module.Sessions.attempt.__globals__["time"]
     now = later.monotonic()

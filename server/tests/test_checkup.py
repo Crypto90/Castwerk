@@ -90,6 +90,7 @@ class Station:
     async def finish(self) -> None:
         async with asyncio.timeout(20):
             await self.checkup._work()
+            await asyncio.gather(*self.publisher._notices)
 
     async def until(self, condition) -> None:
         async with asyncio.timeout(10):
@@ -856,7 +857,7 @@ async def test_one_message_about_a_weekly_run(weekly, monkeypatch, wanted, red, 
     async def send(address, text):
         texts.append((address, text))
 
-    monkeypatch.setattr(checkup, "send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
     notify(weekly, 1, wanted)
     weekly.account()
     weekly.used.add(weekly.account("web"))  # its window is open
@@ -881,7 +882,7 @@ async def test_an_account_that_is_signed_out_is_a_problem(weekly, monkeypatch):
     async def send(_address, text):
         texts.append(text)
 
-    monkeypatch.setattr(checkup, "send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
     notify(weekly, 1)
     weekly.account(), weekly.account("web", status="needs_login")
     weekly.time = MONDAY
@@ -892,7 +893,7 @@ async def test_an_account_that_is_signed_out_is_a_problem(weekly, monkeypatch):
 
 async def test_no_message_after_stop(weekly, monkeypatch):
     texts = []
-    monkeypatch.setattr(checkup, "send_notification", lambda *text: texts.append(text))
+    monkeypatch.setattr("castwerk.publisher.send_notification", lambda *text: texts.append(text))
     notify(weekly, 1, "all")
     weekly.account()
     weekly.time = MONDAY
@@ -935,7 +936,7 @@ async def test_the_endpoints(station):
             assert (await client.post("/api/checkup", json=body)).status_code == code, body
         assert not station.checkup.running() and not station.checkup.state()["last_run"]
         state = (await client.post("/api/checkup", json={})).json()
-        assert state["running"] and state["left"] == 3 and not state["last_run"]
+        assert state["running"] and state["left"] == 3 and state["last_run"] == clock.iso(MONDAY)
         for body in ({}, {"account_id": account}):
             assert (await client.post("/api/checkup", json=body)).status_code == 409
         # A single one can be queued, and it comes first. Asking twice changes nothing.
@@ -1163,7 +1164,7 @@ def told(two, monkeypatch):
         assert address not in texts
         texts[address] = text
 
-    monkeypatch.setattr(checkup, "send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
     two.told = texts
     return two
 
@@ -1263,3 +1264,63 @@ async def test_a_real_driver_on_a_copy_of_the_website(station):
     row = station.check(account, "text")
     assert (row["status"], row["message"]) == ("failed", "this account is signed out") and (station.config.shots_dir / row["shot"]).is_file()
     assert station.db.one("SELECT status FROM accounts WHERE id=?", account)["status"] == "needs_login"
+
+
+# ---------------------------------------------------------------- what the review has found
+
+
+async def test_an_account_that_was_deleted_takes_its_checks_along(told):
+    """The next one that is added belongs to somebody else. It must not get the checks or the results of the old one."""
+    await told.ask(FIRST, "POST")
+    told.db.run("DELETE FROM accounts WHERE id=?", told.first)
+    told.db.insert("accounts", brand_id=2, platform="odd", label="New", status="connected", created_at="now")
+    state = await told.ask(SECOND)
+    assert (state["running"], state["left"]) == (False, 0)
+    await told.finish()
+    assert not told.jobs and not told.checkup.running()
+
+
+async def test_an_address_that_never_answers_holds_nobody_up(weekly, monkeypatch):
+    async def send(_address, _text):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
+    notify(weekly, 1, "all")
+    account = weekly.account()
+    weekly.time = MONDAY
+    weekly.checkup._start_weekly()
+    async with asyncio.timeout(5):
+        await weekly.checkup._work()
+    [notice] = weekly.publisher._notices
+    weekly.checkup.start_one(account, "post")
+    async with asyncio.timeout(5):
+        await weekly.checkup._work()
+    assert len(weekly.jobs) == 3 and not notice.done()
+    notice.cancel()
+
+
+async def test_the_last_run_is_the_one_of_everything(station):
+    """A single check afterwards does not make the other results look new."""
+    account = station.account()
+    await station.all()
+    station.time += timedelta(days=7)
+    station.checkup.start_one(account, "post")
+    await station.finish()
+    station.checkup.start(account)
+    await station.finish()
+    assert station.checkup.state()["last_run"] == clock.iso(station.time - timedelta(days=7))
+
+
+async def test_everybody_has_their_own_patience(station, monkeypatch):
+    """Checks that have waited for long do not take those along that somebody has just started."""
+    monkeypatch.setattr(checkup, "PATIENCE", 0.4)
+    old, new = station.account(), station.account()
+    station.post(old), station.post(new)  # both are needed for a post right now
+    station.checkup.start_one(old, "post")
+    work = asyncio.create_task(station.finish())
+    await asyncio.sleep(0.25)
+    station.checkup.start_one(new, "post")
+    await station.until(lambda: station.check(old)["status"] == "skipped")
+    assert station.check(new)["status"] == "waiting"
+    await work
+    assert station.check(new)["status"] == "skipped"

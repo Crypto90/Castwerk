@@ -125,5 +125,7 @@ class Sessions:
             return True
 
     def succeeded(self, client: str) -> None:
+        """This one was right. The wrong ones before still count, they may have been about somebody else's password."""
         with self._lock:
-            self._attempts.pop(client, None)
+            if self._attempts.get(client):
+                self._attempts[client].pop()

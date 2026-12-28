@@ -15,7 +15,7 @@ import os
 import sqlite3
 import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,7 +30,7 @@ from .people import MANAGER, Access
 from .people import current as current_person
 from .platforms import DRIVERS
 from .platforms.base import Driver, DriverError, Job, Platform, PostType, StopBeforeSending
-from .publisher import Publisher, send_notification
+from .publisher import Publisher
 
 LOG = logging.getLogger("castwerk")
 LIMIT = 10 * 60  # seconds for one check, plus the time that its files need
@@ -65,6 +65,7 @@ class Item:
     stopped: bool = False
     waits: str = ""  # why it cannot start right now
     before: dict | None = None  # the last result, which counts again when the run is stopped
+    since: float = field(default_factory=time.monotonic)
 
 
 class PostFirst(Exception):
@@ -113,11 +114,12 @@ class Checkup:
         waits = ""
         if waiting and not now:
             waits = "Another check comes first." if self.current else next((item.waits for item in waiting if item.waits), "")
-        silent = sorted({account["brand_id"] for account in self._accounts(projects=projects)} - self._told())
+        mine = {account["brand_id"] for account in self._accounts(projects=projects)}
+        last = max((self.db.of(brand_id).setting("checkup_last") or "" for brand_id in mine), default="")
         return {
             "running": bool(now or waiting), "current": now and {"account_id": now.account_id, "post_type": now.post_type}, "left": len(waiting),
-            "waits": tr(waits), "last_run": max((check["checked_at"] or "" for check in checks), default="") or None, "next_run": self._next_weekly(),
-            "silent": silent, "checks": checks,
+            "waits": tr(waits), "last_run": last or None, "next_run": self._next_weekly(),
+            "silent": sorted(mine - self._told()), "checks": checks,
         }
 
     def start(self, account_id: int | None = None, weekly: bool = False, projects: Projects = None) -> bool:
@@ -136,6 +138,8 @@ class Checkup:
                         item.weekly = weekly
                     else:
                         self._line_up(Item(account["id"], kind.key, weekly))
+                if account_id is None:
+                    self.db.of(account["brand_id"]).set_setting("checkup_last", clock.iso(clock.now()))
         self._changed()
         return found
 
@@ -254,7 +258,11 @@ class Checkup:
         if not self._queue:
             return
         moved = time.monotonic()
-        while self._queue and time.monotonic() - moved < PATIENCE:
+        while self._queue:
+            now = time.monotonic()
+            for item in [item for item in self._queue if now - max(moved, item.since) >= PATIENCE]:
+                self._queue.remove(item)
+                self._done(item, "skipped", NO_TIME)
             item = self._next()
             if item is None:
                 await self._nap(LOOK)
@@ -277,12 +285,9 @@ class Checkup:
                 self._queue.append(item)
                 self._mark(item, "waiting")
                 self.bus.send("checkup")
-        for item in self._queue:
-            self._done(item, "skipped", NO_TIME)
-        self._queue.clear()
         self._tidy(BROKE_OFF)
         report, self._report = self._report, []
-        await self._tell(report)
+        self._tell(report)
 
     def _done(self, item: Item, status: str, message: str, **more: str) -> None:
         self._save(item, status, message, **more)
@@ -508,19 +513,17 @@ class Checkup:
         self.db.set_setting("checkup_week", week)  # before the first check, so that a restart does not begin again
         self.start(weekly=True)
 
-    async def _tell(self, report: list[tuple[Item, str, str]]) -> None:
+    def _tell(self, report: list[tuple[Item, str, str]]) -> None:
         """One message for each project, about its own accounts only."""
         accounts = {account["id"]: account for account in self._accounts()}
         projects = self.db.all("SELECT id, name FROM brands ORDER BY id")
-        messages = []
         for project in projects:
             results = [(accounts[item.account_id], item.post_type, status, message) for item, status, message in report
                        if item.account_id in accounts and accounts[item.account_id]["brand_id"] == project["id"]]
             if results and (text := self._summary(project["id"], results)):
                 # Several projects may send to the same address.
                 name = f"{project['name']}: " if len(projects) > 1 else ""
-                messages.append(send_notification(self.publisher.brand_setting(project["id"], "notify_url"), name + text))
-        await asyncio.gather(*messages)
+                self.publisher.tell(project["id"], name + text)
 
     def _summary(self, project: int, results: list[tuple[dict, str, str, str]]) -> str:
         """What to say about these (account, post type, status, message), or nothing when nobody wants to hear it."""

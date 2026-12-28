@@ -265,7 +265,7 @@ async def test_the_old_state_is_kept_until_somebody_deletes_it(source, empty):
         assert not (empty.media_dir / "old.jpg").exists() and len(client.db.all("SELECT * FROM accounts")) == 2
         await ok(client.post("/api/login", json={"password": PASSWORD}))
         overview = await ok(client.get("/api/backup"))
-        assert overview["before"] == {"size": sum(map(len, files(old).values())), "accounts": 0, "posts": 1} and overview["restored"]["missed"] == 3
+        assert overview["before"] == {"size": sum(map(len, files(old).values())), "accounts": 0, "posts": 1, "owners": ["Owner"]} and overview["restored"]["missed"] == 3
         await ok(client.delete("/api/backup/before"))
         assert not old.exists() and (await ok(client.get("/api/backup")))["before"] is None
 
@@ -352,9 +352,8 @@ async def test_a_backup_of_a_computer_with_a_key_of_its_own(config, empty, sampl
 async def test_only_with_the_password(source):
     for _ in range(4):
         await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
-    await made(source)  # the right one starts the count again
-    for _ in range(5):
-        await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
+    await made(source)  # the right one does not count, and does not forgive the wrong ones
+    await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
     await refused(source.post("/api/backup", json={"password": PASSWORD}), 429, "five minutes")
     assert leftovers(source.config) == []
 
@@ -803,6 +802,23 @@ async def test_everybody_is_in_the_backup(source, empty):
             await ok(client.post("/api/login", json={"name": name, "password": password}))
         me = (await ok(client.get("/api/state")))["me"]
         assert (me["name"], me["owner"], me["projects"]) == ("Cleo", False, {"1": "editor", "2": "editor"})
+
+
+async def test_the_password_from_outside_belongs_to_somebody_who_can_sign_in(source, empty):
+    """Not to an owner who has never followed the invitation, although that number is lower."""
+    source.db.run("UPDATE users SET owner=1, password='' WHERE id=1")
+    source.db.run("UPDATE users SET owner=1 WHERE name='Anna'")
+    source.db.insert("users", name="Bo", password="x:y", created_at="now")  # so the page asks for a name
+    source.cookies.set(COOKIE, person(source.db, "Anna"))
+    content = await made(source)
+    empty.password = "from the outside"
+    async with opened(empty) as client:
+        await ok(client.post("/api/login", json={"password": "from the outside"}))
+        name = (await restored(client, content))["name"]
+        assert name == "Anna"
+    async with opened(empty) as client:
+        await ok(client.post("/api/login", json={"name": name, "password": "from the outside"}))
+        assert (await ok(client.get("/api/state")))["me"]["name"] == "Anna"
 
 
 async def test_the_password_from_outside_belongs_to_the_first_owner(source, empty):
@@ -1321,6 +1337,35 @@ async def test_the_way_back_in_the_settings(parts, config, interface, ended):
         await settled(lambda: ended == [1])
         page.db.run("DELETE FROM sessions")  # as after the restart
         await expect(page.get_by_text("The kept state is back.")).to_be_visible()
+
+
+@pytest.mark.parametrize(("then", "words"), [
+    ("Owner", ""), ("Olaf", "Owner: Olaf."), ("", "before version 0.2"),
+])
+async def test_who_can_sign_in_after_going_back(parts, config, interface, tmp_path, then, words):
+    """Whoever goes back may not even exist there, and could not undo it."""
+    kept = config.data_dir / "before-restore"
+    kept.mkdir()
+    if then:
+        (kept / "castwerk.db").write_bytes(parts["castwerk.db"])
+        with sqlite3.connect(kept / "castwerk.db") as con:
+            con.execute("UPDATE users SET name=?", (then,))
+            con.execute("INSERT INTO users(name, owner, created_at) VALUES ('Never came', 1, 'now')")
+        con.close()
+    else:
+        (kept / "castwerk.db").write_bytes((old_data(tmp_path / "old").data_dir / "castwerk.db").read_bytes())
+    async with browser(config, interface) as page:
+        asked = []
+
+        def ask(dialog):
+            asked.append(dialog.message)
+            asyncio.ensure_future(dialog.dismiss())
+
+        page.on("dialog", ask)
+        await page.goto("/#/settings")
+        await page.get_by_role("button", name="Bring back the kept state").click()
+        await settled(lambda: asked)
+        assert words in asked[0] and ("sign in" in asked[0]) == bool(words)
 
 
 async def test_the_answer_to_the_decision_gets_lost(parts, config, interface, ended):

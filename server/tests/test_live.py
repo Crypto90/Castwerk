@@ -839,3 +839,15 @@ async def test_the_code_of_a_connection_is_not_for_everybody(office):
     office.client.app.state.watchers.of(1).code = {"code": "ABCD", "url": "https://www.twitch.tv/activate", "error": ""}
     for who, code in (("owner", "ABCD"), ("manager", "ABCD"), ("editor", "")):
         assert (await office.ask(who, "GET", "/api/live")).json()["twitch"]["code"] == code
+
+
+async def test_send_now_leaves_out_accounts_of_other_projects(office):
+    """Whoever is only in one of the two projects must not post to an account of the other one."""
+    db = office.db
+    posts = [db.insert("posts", brand_id=1, text="x", status="live", on_live="always", timezone="UTC", created_at="now", updated_at="now") for _ in range(3)]
+    for post, account in ((posts[0], office.account_id), (posts[1], office.account_id), (posts[1], office.other)):
+        db.insert("targets", post_id=post, account_id=account, post_type="post", options={})
+    assert (await office.ask("editor", "POST", "/api/live/now", {"posts": posts})).json() == {"posts": 1}
+    assert [bool(row["live_at"]) for row in db.all("SELECT live_at FROM posts WHERE status='live' ORDER BY id")] == [True, False, False]
+    db.run("UPDATE posts SET live_at=''")
+    assert (await office.ask("owner", "POST", "/api/live/now", {"posts": posts[:2]})).json() == {"posts": 2}

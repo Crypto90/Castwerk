@@ -42,7 +42,7 @@ from .people import current as current_person
 from .phone import ADDRESS, Phone, PhoneError
 from .platforms import DRIVERS
 from .platforms.base import DriverError
-from .publisher import BRAND_SETTINGS, SETTINGS, Publisher, public_address, send_notification
+from .publisher import BRAND_SETTINGS, SETTINGS, Publisher, public_address
 from .vault import Sessions, Vault
 
 LOG = logging.getLogger("castwerk")
@@ -541,6 +541,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     def invite_person(user_id: int):
         """A new link, for somebody who lost the first one or their password. Until it is used, the old password still works."""
         need("users", user_id)
+        if config.password and user_id == people.first_owner()["id"]:
+            raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         token = people.invite(user_id)
         bus.send("people")
         return {"id": user_id, "token": token}
@@ -658,22 +660,22 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.put("/api/brands/{brand_id}/settings")
     async def put_brand_settings(brand_id: int, body: BrandSettingsBody):
         need("brands", brand_id, MANAGER)
-        values = body.model_dump(exclude_none=True)
-        if values.get("notify_url") and not current_person.get().owner and not await asyncio.to_thread(public_address, values["notify_url"]):
-            raise HTTPException(422, "only the owner can enter an address in the network at home")
+        values, person = body.model_dump(exclude_none=True), current_person.get()
+        if "notify_url" in values and values["notify_url"] != get_brand_settings(brand_id)["notify_url"]:
+            if values["notify_url"] and not person.owner and not await asyncio.to_thread(public_address, values["notify_url"]):
+                raise HTTPException(422, "only the owner can enter an address in the network at home")
+            values |= {"notify_by": person.id, "notify_language": current_language.get()}  # whoever has entered the address reads the messages
         for key, value in values.items():
             db.of(brand_id).set_setting(key, value)
-        db.of(brand_id).set_setting("notify_language", current_language.get())  # whoever has entered the address reads the messages
         bus.send("brands")
         return get_brand_settings(brand_id)
 
     @app.post("/api/brands/{brand_id}/settings/test")
     async def test_notification(brand_id: int):
         need("brands", brand_id, MANAGER)
-        address = db.of(brand_id).setting("notify_url", "")
-        if not address:
+        if not db.of(brand_id).setting("notify_url", ""):
             raise HTTPException(409, "enter an address first")
-        if problem := await send_notification(address, tr("Castwerk can reach you. 🎉", publisher.language(brand_id))):
+        if problem := await publisher.send(brand_id, "Castwerk can reach you. 🎉"):
             raise HTTPException(502, problem)
         return {"ok": True}
 
@@ -1027,6 +1029,11 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(413, "this design is too large, use shorter texts")
         if item["kind"] != "image":
             raise HTTPException(409, "only a picture can have a design")
+        behind = design.get("picture") or 0
+        if type(behind) is not int:
+            raise HTTPException(422, "this is not a design of the picture editor")
+        if behind and need("media", behind)["kind"] != "image":  # whoever sees this picture will also see the one in its background
+            raise HTTPException(409, "only a picture can be in the background")
         db.update("media", media_id, design=text)
         bus.send("media")
         return show_media(need("media", media_id))
@@ -1103,8 +1110,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         """Every account and every file of a post has to be one that this person can see."""
         files = [*body.media, *(number for target in body.targets for number in target.options.get("media") or [])]
         for number in dict.fromkeys(files):
-            if db.one("SELECT id FROM media WHERE id=?", number):  # one that was deleted is a problem of the post, see compose.py
-                need("media", number)
+            item = db.one("SELECT * FROM media WHERE id=?", number)  # one that was deleted is a problem of the post, see compose.py
+            if item and not access.sees_media(item):
+                raise HTTPException(404, "a file of this post belongs to another project, take it out")
         for target in body.targets:
             account = need("accounts", target.account_id)
             if target.options.get("mode") == "auto" and not current_person.get().may(account["brand_id"], MANAGER):
@@ -1245,7 +1253,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "posts", post_id, scheduled_at=clock.iso(due), valid_until="", updated_at=_changed(post), **_rhythm(due, post["timezone"], post["repeat"], post),
             )
             for target in targets:
-                if target["status"] in ("queued", "missed", "failed"):
+                # An account may have moved to another project meanwhile. Only somebody there may start it again.
+                if target["status"] == "queued" or target["status"] in ("missed", "failed") and access.sees_target(target["id"]):
                     db.update("targets", target["id"], status="queued", due_at=clock.iso(due), attempts=0, error="", hint="", finished_at=None)
         bus.send("posts")
         publisher.wake()

@@ -424,7 +424,8 @@ async def test_the_password_from_outside_is_the_one_of_the_first_owner(config, f
         await ok(client.post("/api/login", json={"password": "from the outside"}))
         token = (await ok(client.post("/api/people", json={"name": "Anna", "projects": {"1": "editor"}})))["token"]
         await refused(client.post("/api/password", json={"current": "from the outside", "password": "another password"}), 409, "CASTWERK_PASSWORD")
-        mine = (await ok(client.post("/api/people/1/invite", json={})))["token"]
+        await refused(client.post("/api/people/1/invite", json={}), 409, "CASTWERK_PASSWORD")
+        mine = People(client.db).invite(1)  # from before it was set
         await refused(client.post("/api/join", json={"token": mine, "password": "another password"}), 409, "CASTWERK_PASSWORD")
         await ok(client.post("/api/join", json={"token": token, "password": PASSWORD}))
     config.password = "a different one now"
@@ -448,7 +449,7 @@ def test_an_older_installation_keeps_everything(tmp_path):
     """Whoever was alone becomes the owner, with the same password, and nobody is signed out."""
     path = tmp_path / "old.db"
     con = sqlite3.connect(path)
-    for number, step in enumerate(db_module.SCHEMA[:-1], start=1):
+    for number, step in enumerate(db_module.SCHEMA[: db_module.PEOPLE - 1], start=1):
         con.executescript(f"BEGIN;{step};PRAGMA user_version={number};COMMIT;")
     con.executescript("""
         INSERT INTO settings VALUES ('password', '"salt:hash"'), ('language', '"de"'), ('notify_url', '"https://ntfy.example/x"'), ('timezone', '"UTC"'),
@@ -474,10 +475,129 @@ def test_an_older_installation_keeps_everything(tmp_path):
         assert settings.setting("live_memory")["fired"] == "2026-01-01T00:00:00Z"
     assert db.of(1).setting("twitch") is None and db.of(2).setting("twitch") == "sealed"  # where a post waits for the stream
     assert db.setting("password") is None and db.setting("timezone") == "UTC"
+    # Some tables were copied on the way. Everything that belongs to them is still there, and still belongs to them.
+    assert db.all("PRAGMA foreign_key_check") == [] and db.one("PRAGMA foreign_keys")["foreign_keys"] == 1
+    fresh = Database(tmp_path / "fresh.db")
+    things = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    assert db.all(things) == fresh.all(things) and len(fresh.all("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")) > 3
+    fresh.close()
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert("accounts", brand_id=99, platform="x", label="X", created_at="now")
+    db.run("DELETE FROM accounts")
+    assert db.all("SELECT id FROM targets") == [] and db.insert("accounts", brand_id=1, platform="x", label="Y", created_at="now") == 2
     db.close()
+
+
+def test_the_owner_has_a_name_in_their_language(tmp_path):
+    for language, name in (("de", "Admin"), ("en", "Owner"), ("", "Owner")):
+        path = tmp_path / f"{language or 'none'}.db"
+        with sqlite3.connect(path) as con:
+            for number, step in enumerate(db_module.SCHEMA[: db_module.PEOPLE - 1], start=1):
+                con.executescript(f"BEGIN;{step};PRAGMA user_version={number};COMMIT;")
+            con.execute("INSERT INTO settings VALUES ('password', '\"a:b\"'), ('language', ?)", (json.dumps(language),))
+        con.close()
+        db = Database(path)
+        assert db.one("SELECT name FROM users")["name"] == name
+        db.close()
 
 
 def test_an_installation_that_was_never_used(tmp_path):
     db = Database(tmp_path / "new.db")
     assert not People(db).exist() and db.all("SELECT * FROM brand_settings") == []
     db.close()
+
+
+# ---------------------------------------------------------------- what the reviews have found
+
+
+async def test_no_number_is_given_twice(office):
+    """What still waits for something that was deleted must not mean something new, which may belong to another project."""
+    made = {
+        "brands": {"name": "x"}, "accounts": {"brand_id": 1, "platform": "x", "label": "x"}, "users": {"name": "x"},
+        "snippets": {"brand_id": 1, "name": "x", "text": "x"},
+        "posts": {"brand_id": 1, "updated_at": "now", "timezone": "UTC"}, "targets": {"post_id": office.post_id, "account_id": office.account_id, "post_type": "post"},
+        "media": {"name": "x", "file": "x", "kind": "image", "mime": "x", "size": 1, "sha256": ""}, "api_keys": {"name": "x", "token_hash": "x", "ending": "x"},
+    }
+    for table, values in made.items():
+        values |= {"created_at": "now"} if table not in ("snippets", "targets") else {}
+        first = office.db.insert(table, **values)
+        office.db.run(f"DELETE FROM {table} WHERE id=?", first)
+        assert office.db.insert(table, **values) == first + 1, table
+
+
+async def test_my_own_sign_in_does_not_forgive_wrong_ones(office):
+    """Otherwise somebody could guess the password of the owner for as long as they like."""
+    office.db.run("UPDATE users SET password=(SELECT password FROM users WHERE id=1) WHERE id=3")
+    codes = []
+    for number in range(12):
+        name, password = ("Editor", PASSWORD) if number % 3 == 2 else ("Owner", f"guess {number}")
+        codes.append((await office.ask("nobody", "POST", "/api/login", {"name": name, "password": password})).status_code)
+    assert codes == [401, 401, 200, 401, 401, 200, 401, 401, 200, 401, 401, 429]
+
+
+async def test_the_first_owner_is_somebody_who_can_sign_in(office):
+    office.db.insert("users", name="Never came", owner=1, created_at="now")
+    office.db.insert("users", name="Carla", owner=1, password="x:y", created_at="now")
+    office.db.run("DELETE FROM users WHERE id=1")
+    assert People(office.db).first_owner()["name"] == "Carla"
+
+
+async def test_moving_a_post_starts_nothing_in_another_project(office):
+    """The account of this post has moved to a project that the editor is not in."""
+    missed = office.db.insert("targets", post_id=office.post_id, account_id=office.account_id, post_type="post", status="failed", error="no")
+    foreign = office.db.insert("targets", post_id=office.post_id, account_id=office.other, post_type="post", status="failed", error="no")
+    assert (await office.ask("editor", "POST", "/api/posts/{post_id}/move", {"scheduled_at": "2100-01-01T10:00"})).status_code == 200
+    status = {row["id"]: row["status"] for row in office.db.all("SELECT id, status FROM targets")}
+    assert (status[office.target_id], status[missed], status[foreign]) == ("queued", "queued", "failed")
+    await office.ask("owner", "POST", "/api/posts/{post_id}/move", {"scheduled_at": "2100-01-02T10:00"})
+    assert office.db.one("SELECT status FROM targets WHERE id=?", foreign)["status"] == "queued"
+
+
+async def test_a_file_of_another_project_says_what_to_do(office):
+    post = {"text": "x", "media": [office.media_id], "targets": [{"account_id": office.other, "post_type": "post"}]}
+    for path in ("/api/posts", "/api/check"):
+        await refused(office.ask("stranger", "POST", path, post), 404, "a file of this post belongs to another project")
+
+
+async def test_the_picture_in_the_background(office):
+    """Whoever may change a picture needs what is behind it. But nobody gets to see a file by naming its number."""
+    mine = office.db.insert("media", name="b.jpg", file="b.jpg", kind="image", mime="image/jpeg", size=1, sha256="", brand_id=office.second, created_at="now")
+    path, behind = f"/api/media/{mine}/design", {"version": 1, "picture": office.media_id}
+    for number, code in ((office.media_id, 404), (99, 404), (float(office.media_id), 422), (str(office.media_id), 422), ([office.media_id], 422), (True, 422), (0, 200)):
+        assert (await office.ask("stranger", "PUT", path, {"version": 1, "picture": number})).status_code == code, number
+        assert (await office.ask("stranger", "GET", "/api/media/{media_id}/file")).status_code == 404
+    assert (await office.ask("owner", "PUT", path, behind)).status_code == 200
+    assert (await office.ask("stranger", "GET", "/api/media/{media_id}/file")).status_code == 200
+    assert [item["id"] for item in (await office.ask("stranger", "GET", f"/api/media?ids={office.media_id}")).json()] == [office.media_id]
+    assert (await office.ask("stranger", "PUT", path, behind)).status_code == 200  # to change a word and save it again
+    assert (await office.ask("stranger", "DELETE", "/api/media/{media_id}")).status_code == 403
+    assert (await office.ask("lonely", "GET", "/api/media/{media_id}/file")).status_code == 404
+
+
+async def test_messages_follow_whoever_has_entered_the_address(office, monkeypatch):
+    sent, home = [], set()
+
+    async def send(address, text):
+        sent.append((address, text))
+        return ""
+
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda host, *_: [(0, 0, 0, "", ("10.0.0.1" if host in home else "93.184.215.14", 0))])
+    path, german = "/api/brands/1/settings", {"X-Castwerk-Language": "de"}
+    await ok(office.ask("manager", "PUT", path, {"notify_url": "https://ntfy.example/x"}))
+    await ok(office.ask("manager", "POST", f"{path}/test", {}, headers=german))
+    await ok(office.ask("manager", "PUT", "/api/me", {"language": "de"}))
+    await ok(office.ask("owner", "POST", f"{path}/test", {}))
+    assert [text.split(".")[0] for _, text in sent] == ["Castwerk can reach you", "Castwerk kann dich erreichen"]
+    home.add("ntfy.example")  # later the name points to the network at home
+    await refused(office.ask("owner", "POST", f"{path}/test", {}), 502, "network at home")
+    await ok(office.ask("manager", "PUT", path, {"notify_url": "https://ntfy.example/x", "notify_on": "all"}))  # the same address is no news
+    assert len(sent) == 2
+    await ok(office.ask("owner", "PUT", path, {"notify_url": "http://10.0.0.1/x"}))
+    await ok(office.ask("manager", "PUT", path, {"notify_url": "http://10.0.0.1/x", "notify_on": "problems"}))  # nor the one of the owner
+    await ok(office.ask("manager", "POST", f"{path}/test", {}))
+    assert sent[-1][0] == "http://10.0.0.1/x"
+    office.db.of(1).set_setting("notify_by", 2)
+    office.db.run("DELETE FROM users WHERE id=2")
+    home.add("10.0.0.1")
+    await refused(office.ask("owner", "POST", f"{path}/test", {}), 502, "network at home")  # nobody vouches for it any more

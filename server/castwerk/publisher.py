@@ -610,15 +610,30 @@ class Publisher:
             self._send(brand_id, text)
 
     def _send(self, brand_id: int, text: str) -> None:
-        address = self.brand_setting(brand_id, "notify_url")
-        task = asyncio.get_running_loop().create_task(send_notification(address, tr(text, self.language(brand_id))))
+        """Without waiting for it: an address that somebody has chosen may never answer."""
+        task = asyncio.get_running_loop().create_task(self.send(brand_id, text))
         self._notices.add(task)
         task.add_done_callback(self._notices.discard)
 
+    async def send(self, brand_id: int, text: str) -> str:
+        """Returns an error or ''. Who has entered the address decides again whether it may be one at home: its name can point there meanwhile."""
+        address, by = self.brand_setting(brand_id, "notify_url"), self._addressee(brand_id)
+        if by is not None and not by["owner"] and not await asyncio.to_thread(public_address, address):
+            return "only the owner can enter an address in the network at home"
+        return await send_notification(address, tr(text, self.language(brand_id)))
+
+    def _addressee(self, brand_id: int) -> dict | None:
+        """Whoever has entered the address of this project. None when it is from before there were people."""
+        number = self.db.of(brand_id).setting("notify_by")
+        return number and (self.db.one("SELECT owner, language FROM users WHERE id=?", number) or {"owner": 0, "language": ""})
+
     def language(self, brand_id: int) -> str:
         """For everything that nobody has asked for right now: that of whoever has entered the address, or of the owner."""
-        owner = self.db.one("SELECT language FROM users WHERE owner=1 ORDER BY id LIMIT 1")
-        return self.db.of(brand_id).setting("notify_language") or (owner["language"] if owner else "") or self.db.setting("seen_language", "en")
+        owner = self.db.one("SELECT language FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1")
+        return (
+            (self._addressee(brand_id) or {}).get("language") or self.db.of(brand_id).setting("notify_language")
+            or (owner["language"] if owner else "") or self.db.setting("seen_language", "en")
+        )
 
     def _notify_soon(self, target_id: int, status: str, url: str, error: str) -> None:
         try:
@@ -655,16 +670,20 @@ def _loads(value: str | dict | None) -> dict:
     return value if isinstance(value, dict) else json.loads(value or "{}")
 
 
+ANSWER = 20  # seconds that an address may take for a message
+
+
 async def send_notification(address: str, text: str) -> str:
     """Send to a Discord webhook, an ntfy topic or any URL that takes a plain text POST. Returns an error or ''."""
+    if "discord.com/api/webhooks/" in address or "discordapp.com/api/webhooks/" in address:
+        message = {"json": {"content": text[:1900], "allowed_mentions": {"parse": []}}}
+    else:
+        message = {"content": text.encode(), "headers": {"Title": "Castwerk", "Content-Type": "text/plain; charset=utf-8"}}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            if "discord.com/api/webhooks/" in address or "discordapp.com/api/webhooks/" in address:
-                reply = await client.post(address, json={"content": text[:1900], "allowed_mentions": {"parse": []}})
-            else:
-                reply = await client.post(address, content=text.encode(), headers={"Title": "Castwerk", "Content-Type": "text/plain; charset=utf-8"})
-        return "" if reply.is_success else f"the address answered with {reply.status_code}"
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+        # The limit is for everything together, and nobody reads the answer: it could go on without an end.
+        async with asyncio.timeout(ANSWER), httpx.AsyncClient(timeout=15) as client, client.stream("POST", address, **message) as reply:
+            return "" if reply.is_success else f"the address answered with {reply.status_code}"
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TimeoutError) as error:
         LOG.warning("notification failed: %s", type(error).__name__)
         return f"could not be reached ({type(error).__name__})"
 

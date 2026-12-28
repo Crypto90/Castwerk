@@ -739,7 +739,8 @@ def routes(watchers: Watchers, access: Access) -> APIRouter:
         waiting = watchers.db.all(f"SELECT id, brand_id FROM posts WHERE status='live' AND {where}", *brands)
         chosen: dict[int, list[int]] = {}
         for post in waiting:
-            if post["id"] in body.posts:
+            targets = watchers.db.all("SELECT id FROM targets WHERE post_id=?", post["id"]) if post["id"] in body.posts else []
+            if targets and all(access.sees_target(target["id"]) for target in targets):  # an account may have moved to another project
                 chosen.setdefault(post["brand_id"], []).append(post["id"])
         return {"posts": sum([await watchers.of(brand_id).now(posts) for brand_id, posts in chosen.items()])}
 

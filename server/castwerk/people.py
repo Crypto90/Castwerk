@@ -138,11 +138,15 @@ class Access:
         return row
 
     def sees_media(self, item: dict) -> bool:
-        """Its own project, and every project that uses it in a post."""
+        """Its own project, and every project that uses it in a post or as the background of a picture."""
         if current.get().may(item["brand_id"]):
             return True
         where, brands = self.within("p.brand_id")
-        return bool(brands) and self.db.one(f"SELECT p.id FROM posts p WHERE {where} AND {USES} LIMIT 1", *brands, item["id"], item["id"]) is not None
+        behind = f"SELECT p.id FROM media p WHERE {where} AND p.design<>'' AND json_extract(p.design, '$.picture')=? LIMIT 1"
+        return bool(brands) and (
+            self.db.one(f"SELECT p.id FROM posts p WHERE {where} AND {USES} LIMIT 1", *brands, item["id"], item["id"]) is not None
+            or self.db.one(behind, *brands, item["id"]) is not None
+        )
 
     def sees_target(self, target_id: int) -> bool:
         try:
@@ -185,7 +189,8 @@ class People:
         return self.db.one("SELECT COUNT(*) AS n FROM users WHERE password<>''")["n"]
 
     def first_owner(self) -> dict | None:
-        return self.db.one("SELECT * FROM users WHERE owner=1 ORDER BY id LIMIT 1")
+        """Somebody who has never followed the invitation comes last."""
+        return self.db.one("SELECT * FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1")
 
     def person(self, user_id: int | None) -> Person | None:
         row = self.db.one("SELECT * FROM users WHERE id=?", user_id) if user_id else None

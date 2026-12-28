@@ -49,7 +49,7 @@ from starlette.requests import ClientDisconnect
 
 from . import __version__, clock, live
 from .config import Config
-from .db import SCHEMA, Database
+from .db import PEOPLE, SCHEMA, Database
 from .keys import bearer
 from .people import NOBODY, People, current
 from .publisher import SETTINGS
@@ -64,7 +64,6 @@ LIFE = 120  # seconds until an address for a download expires
 PATIENCE = 300  # seconds that an unpacked backup waits for the decision to put it in place
 SILENCE = 60  # seconds without a single byte, then the other side of an upload is gone
 WRONG = 5  # passwords in five minutes
-PEOPLE = 7  # the version of the database since which there are people. Before that, one password was in the settings
 
 # What makes up an installation. The last two are folders. Screenshots and converted files are not worth their space.
 STATE = ("castwerk.db", "castwerk.db-wal", "castwerk.db-shm", "secret.key", "selectors.json", "media", "profiles")
@@ -228,17 +227,19 @@ def _gigabytes(size: int) -> str:
 
 def _about(before: Path) -> dict:
     """What is in the state that is kept, so that nobody has to guess whether it is the one they need."""
-    counts = {"accounts": 0, "posts": 0}
+    counts, owners = {"accounts": 0, "posts": 0}, []
     with suppress(sqlite3.Error), closing(sqlite3.connect(f"file:{before / 'castwerk.db'}?mode=ro", uri=True)) as kept:
         counts = {table: kept.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in counts}
-    return {"size": _size(path for path in before.rglob("*") if path.is_file()), **counts}
+        # Who can sign in there. Before version 0.2 there were no people, only a password.
+        owners = [name for (name,) in kept.execute("SELECT name FROM users WHERE owner=1 AND password<>'' ORDER BY id")]
+    return {"size": _size(path for path in before.rglob("*") if path.is_file()), **counts, "owners": owners}
 
 
 def _first_owner(database: Path) -> str:
     """Whose password CASTWERK_PASSWORD is. Empty when only one person can sign in, because then nobody is asked for a name."""
     with suppress(sqlite3.Error), closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as con:  # before version 0.2 there were no people
         count, name = con.execute(
-            "SELECT (SELECT COUNT(*) FROM users WHERE password<>''), (SELECT name FROM users WHERE owner=1 ORDER BY id LIMIT 1)"
+            "SELECT (SELECT COUNT(*) FROM users WHERE password<>''), (SELECT name FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1)"
         ).fetchone()
         return name if count > 1 else ""
     return ""
