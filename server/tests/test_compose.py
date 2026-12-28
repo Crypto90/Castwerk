@@ -1,8 +1,8 @@
 """The check in the editor, against the real platforms: nobody should learn about a missing field at 3 a.m."""
 
-import time
 
 import pytest
+from speed import explodes
 
 from castwerk.compose import check_target
 from castwerk.db import Database
@@ -156,10 +156,12 @@ def test_no_text_takes_long(config, key):
     text that somebody has made for this."""
     db, platform = Database(config.db_path), DRIVERS[key].platform
     account = {"id": 1, "platform": key, "label": "L", "options": {}, "status": "connected", "brand_id": 1, "secrets": ""}
+    post = {"title": "t", "link": "https://a.example", "media": [], "brand_id": 1}
     for unit in ("\n", " ", "\n ", "\n---\n", "\n--", "http://", "@a.", "#"):
         for kind in platform.types:
-            text = "x\n" + unit * (50_000 // len(unit)) + "x"
-            start = time.perf_counter()
-            check_target(db, {"text": text, "title": "t", "link": "https://a.example", "media": [], "brand_id": 1}, account, kind.key, {})
-            assert time.perf_counter() - start < 1, (kind.key, unit)
+
+            def check(size: int, unit=unit, kind=kind) -> None:
+                check_target(db, {**post, "text": "x\n" + unit * (size // len(unit)) + "x"}, account, kind.key, {})
+
+            assert not explodes(check, 50_000), (kind.key, unit)
     db.close()

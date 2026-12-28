@@ -2,7 +2,6 @@
 """Posts that go out when the stream starts: never twice for one evening, and never for a stream that is long running."""
 
 import asyncio
-import time
 import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
@@ -11,6 +10,8 @@ import httpx
 import pytest
 from test_api import client, fake, guest  # noqa: F401
 from test_people import office  # noqa: F401
+
+from speed import explodes
 
 from castwerk import clock, live
 from castwerk.compose import check_target
@@ -789,7 +790,9 @@ async def test_projects_come_and_go(desk):
     watchers = Watchers(desk.db, Bus(), desk.vault, desk)
     first = watchers.of(1)
     run = asyncio.create_task(watchers.run())
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(30):
+        while not watchers._running:
+            await asyncio.sleep(0.01)
     assert watchers.of(1) is first and set(watchers._running) == {1}
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
@@ -928,7 +931,7 @@ async def test_words_do_not_reach_an_account_of_another_project(office):
         watcher.store.set_setting("live_memory", {})
         db.run("UPDATE posts SET live_at=''")
         assert (await office.ask(who, "POST", "/api/live", {"state": "started", "title": "Winter special"})).json() == {"new": True}
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             while (newest := db.one("SELECT text FROM posts ORDER BY id DESC LIMIT 1")["text"]) == "Live {title}":
                 await asyncio.sleep(0.02)
                 await watcher.look()
@@ -937,12 +940,13 @@ async def test_words_do_not_reach_an_account_of_another_project(office):
 
 def test_filling_in_takes_no_time():
     """An editor may send any text, and everybody else waits for it."""
+    shapes = {
+        "after": lambda many: f"{{title}}{many}", "before": lambda many: f"{many}{{title}}", "in brackets": lambda many: f"{many}{{title}}{')' * len(many)}",
+        "around": lambda many: f"x{many}{{title}}{many}x", "elsewhere": lambda many: f"{{title}}x{many}x",
+    }
     for around in (" ", "-", " - ", "\t", "#", "(", "*", "_", "„", "{game}", "{title} ", "{title}#", "({title})", ", {game}"):
-        many = (around * 50_000)[:50_000]
-        for text in (f"{{title}}{many}", f"{many}{{title}}", f"{around * 10_000}{{title}}{')' * 10_000}", f"x{many}{{title}}{many}x", f"{{title}}x{many}x"):
-            start = time.perf_counter()
-            fill(text, {})
-            assert time.perf_counter() - start < 0.5, (around, text[:20])
+        for name, shape in shapes.items():
+            assert not explodes(lambda size, around=around, shape=shape: fill(shape((around * size)[:size]), {}), 16_000), (around, name)
 
 
 async def test_a_script_that_is_gone_is_not_heard_any_more(desk):

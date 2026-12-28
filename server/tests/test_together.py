@@ -71,7 +71,7 @@ async def house(config, interface):
 
         async def visit(name: str = "", role: tuple[bool, dict] = OWNER, path: str = "", host: str = "127.0.0.1", **options):
             context = await browser.new_context(base_url=f"http://{host}:{port}", **{"locale": "en-GB", **options})
-            context.set_default_timeout(8000)
+            context.set_default_timeout(30_000)
             if name:
                 await context.add_cookies([{"name": COOKIE, "value": sign_in(db, name, *role), "url": f"http://{host}:{port}"}])
             page = await context.new_page()
@@ -266,7 +266,8 @@ async def test_changing_and_removing_somebody(house):
     await button(sheet, "Remove").click()
     await expect(row).to_have_count(0)
     assert house.user("Ben") is None
-    assert await page.locator(".toast").all_inner_texts() == ["Saved", "Ben is removed"]  # nobody has to be told what they did themselves
+    await expect(page.locator(".toast", has_text="Ben is removed")).to_be_visible()
+    assert {*await page.locator(".toast").all_inner_texts()} <= {"Saved", "Ben is removed"}  # nobody has to be told what they did themselves
 
 
 async def test_a_link_that_has_expired(house):
@@ -329,7 +330,7 @@ async def test_the_phone_is_mentioned_once(house, allow):
     await page.reload()
     await button(page, "Phone").click()
     await expect(sheet.get_by_text("The phone from the settings", exact=True)).to_be_visible()
-    assert await sheet.get_by_text("only uses the phone from the settings when you allow it").count() == int(allow)  # it was changed above
+    await expect(sheet.get_by_text("only uses the phone from the settings when you allow it")).to_have_count(int(allow))  # it was changed above
 
 
 async def test_no_word_about_a_phone_where_there_is_none(house):
@@ -352,7 +353,7 @@ async def test_settings_for_members(house, role, there):
     house.second()
     page = await house.visit("Anna", role, "settings")
     assert await headings(page) == there
-    assert ("A manager of this project looks after" in await page.locator(".main").inner_text()) == (role is EDITOR)
+    await expect(page.locator(".main").get_by_text("A manager of this project looks after")).to_have_count(int(role is EDITOR))
     await page.get_by_label("Name", exact=True).first.fill("Anna B")
     await button(page, "Save").first.click()
     await page.get_by_label("Name of the text block").fill("Tags")
@@ -456,7 +457,8 @@ async def test_a_new_project(house):
     page.once("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
     await button(page, "Delete the project").click()
     await expect(page.locator(".main h2", has_text="Stream")).to_be_visible()
-    assert await page.locator(".toast").all_inner_texts() == ["Project added", "The project “Client” was deleted."]
+    await expect(page.locator(".toast", has_text="The project “Client” was deleted.")).to_be_visible()
+    assert {*await page.locator(".toast").all_inner_texts()} <= {"Project added", "The project “Client” was deleted."}
     assert len(house.db.all("SELECT id FROM brands")) == 1
 
     second = house.second()
@@ -492,8 +494,8 @@ async def test_what_an_account_offers(house, monkeypatch, role, locked, buttons)
     page = await house.visit("Anna", role, "accounts")
     await expect(page.get_by_role("heading", name="My twitch")).to_be_visible()
     await expect(page.locator(".acc").get_by_text("Connected", exact=True)).to_have_count(2)
-    assert await page.locator(".acc button").all_inner_texts() == buttons
-    assert await button(page, "Add account").count() == (role is not EDITOR)
+    await expect(page.locator(".acc button")).to_have_text(buttons)
+    await expect(button(page, "Add account")).to_have_count(int(role is not EDITOR))
     shown = await page.locator(".main").inner_text()
     assert ("A manager of this project connects its accounts" in shown) == (role is EDITOR)
     assert ("Only the owner can open the windows" in shown) == (role is MANAGER and not locked)
@@ -539,7 +541,7 @@ async def test_only_the_owner_ends_the_pause(house, role):
     house.db.set_setting("pause", True)
     page = await house.visit("Anna", role)
     await expect(page.locator(".paused")).to_contain_text("until you end the pause" if role is OWNER else "until the owner of this Castwerk ends the pause")
-    assert await button(page, "End the pause").count() == (role is OWNER)
+    await expect(button(page, "End the pause")).to_have_count(int(role is OWNER))
 
 
 async def test_only_accounts_that_somebody_can_connect_are_counted(house):

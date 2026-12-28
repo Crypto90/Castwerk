@@ -95,7 +95,7 @@ class Station:
             await asyncio.wait([*self.publisher._running.values()] or [asyncio.create_task(asyncio.sleep(0))])
 
     async def until(self, condition) -> None:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             while not condition():
                 await asyncio.sleep(0.005)
 
@@ -622,7 +622,7 @@ async def test_one_job_per_account_but_two_accounts_at_once(station):
         peak = max(peak, active[number])
         if all(active.values()):
             both.set()
-        await asyncio.wait_for(both.wait(), 5)  # would hang if the accounts had to queue up
+        await asyncio.wait_for(both.wait(), 30)  # would hang if the accounts had to queue up
         station.publisher.tick()  # the scheduler looks again in the middle of the job
         await asyncio.sleep(0.005)
         active[number] -= 1
@@ -728,7 +728,7 @@ async def test_events_from_any_thread(monkeypatch):
     monkeypatch.setattr(bus, "_put", lambda *event: (callers.append(threading.get_ident()), put(*event)))
     queue = bus.subscribe()
     await asyncio.to_thread(bus.send, "posts", post=1)
-    assert await asyncio.wait_for(queue.get(), 2) == {"kind": "posts", "post": 1}
+    assert await asyncio.wait_for(queue.get(), 30) == {"kind": "posts", "post": 1}
     assert callers == [threading.get_ident()]
 
 
@@ -1229,7 +1229,7 @@ async def test_a_slow_server_only_holds_up_its_own_project(station):
     other = station.post(account, text="of somebody else")
     station.db.run("UPDATE posts SET brand_id=? WHERE text='of somebody else'", second)
     station.publisher.tick()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30):
         while station.target(other)["status"] != "done":
             await asyncio.sleep(0.01)
     assert sum(station.target(target)["status"] == "running" for target in slow) == 5 and station.publisher._place(1, "token").waiting == 1

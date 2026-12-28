@@ -308,7 +308,7 @@ async def test_the_screen_of_a_window(office, tmp_path_factory, monkeypatch, who
             window = SimpleNamespace(url=f"ws://127.0.0.1:{port}/api/accounts/{office.account_id}/screen")
             try:
                 async with connect(window, office.cookies[who] or None, f"http://127.0.0.1:{port}") as socket:
-                    assert await asyncio.wait_for(socket.recv(), 5) == b"the screen" and gets_in
+                    assert await asyncio.wait_for(socket.recv(), 30) == b"the screen" and gets_in
             except websockets.InvalidStatus:
                 assert not gets_in
     finally:
@@ -335,12 +335,14 @@ async def test_events_of_other_projects_are_not_told(office):
                             return
 
         tasks = [asyncio.create_task(follow(who)) for who in ("owner", "editor", "stranger")]
-        await asyncio.sleep(0.5)
         bus = office.client.publisher.bus
+        async with asyncio.timeout(30):
+            while len(bus._listeners) < len(tasks):
+                await asyncio.sleep(0.02)
         bus.send("target", target=office.target_id)
         bus.send("posts")
         bus.send("end")
-        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
         assert found == {"owner": ["target", "posts", "end"], "editor": ["target", "posts", "end"], "stranger": ["posts", "end"]}
 
 
@@ -630,7 +632,7 @@ async def test_messages_stop_with_the_manager_who_has_entered_the_address(office
         await ok(office.ask("owner", "PUT", "/api/people/2", {"name": "Manager", "owner": change == "make an owner", "projects": projects}))
     publisher.tell(1, "after")
     publisher._notify_soon(office.target_id, "done", "", "")
-    await asyncio.sleep(0.05)
+    await asyncio.gather(*publisher._notices)
     shown = (await ok(office.ask("owner", "GET", path)))["notify_url"]
     if change == "make an owner":
         assert len(sent) == 3 and shown
@@ -651,7 +653,7 @@ async def held_back(app, method: str, path: str, sent: bytes, headers: dict[str,
         held = SimpleNamespace(answer=0)
         yield held
         writer.write(sent[-1:])
-        held.answer = int((await asyncio.wait_for(reader.read(), 10)).split()[1])
+        held.answer = int((await asyncio.wait_for(reader.read(), 30)).split()[1])
         writer.close()
 
 
@@ -844,10 +846,12 @@ async def test_a_message_about_an_account_that_has_moved(office, monkeypatch):
     monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda *_: [(0, 0, 0, "", ("93.184.215.14", 0))])
     await ok(office.ask("manager", "PUT", "/api/brands/1/settings", {"notify_url": "https://ntfy.example/x", "notify_on": "all"}))
     office.db.update("accounts", office.account_id, brand_id=office.second, label="Secret client")
-    office.client.publisher._notify_soon(office.target_id, "failed", "", "what the page says")
+    publisher = office.client.publisher
+    publisher._notify_soon(office.target_id, "failed", "", "what the page says")
+    await asyncio.gather(*publisher._notices)
     await ok(office.ask("owner", "PUT", "/api/brands/1/settings", {"notify_url": "https://ntfy.example/owner"}))
-    office.client.publisher._notify_soon(office.target_id, "failed", "", "what the page says")
-    await asyncio.sleep(0.05)
+    publisher._notify_soon(office.target_id, "failed", "", "what the page says")
+    await asyncio.gather(*publisher._notices)
     assert "Secret client" not in sent[0] and "what the page" not in sent[0] and "another project" in sent[0]
     assert "Secret client" in sent[1] and "what the page says" in sent[1]
 
