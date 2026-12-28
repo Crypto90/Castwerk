@@ -57,7 +57,7 @@ async function loadMedia(pages: number): Promise<Pick<Data, 'media' | 'older'>> 
   }
 }
 
-const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => (target.options.media as number[] | undefined) ?? [])]
+export const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => (target.options.media as number[] | undefined) ?? [])]
 
 const Context = createContext<Store | null>(null)
 
@@ -86,7 +86,7 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
   const reload = useCallback(async (...kinds: Kind[]) => {
     const loaded = await Promise.all(kinds.map(async (kind) => (kind === 'media' ? loadMedia(pages.current) : { [kind]: await get(PATHS[kind]) })))
     const all: Partial<Data> = Object.assign({}, ...loaded)
-    if (all.state && !settle(all.state.installation)) return // the page starts anew, because a backup was restored
+    if (all.state && !settle(all.state.installation, all.state.me?.id)) return // the page starts anew, because a backup was restored or somebody else has signed in
     setData((old) => ({ ...old, ...all }))
   }, [])
   const loadOlder = useCallback(() => {
@@ -166,16 +166,17 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
     }
   }, [reload, say])
 
-  // With many files, a post may use some that are older than the loaded pages. What does not come back was deleted.
+  // A post may use files that are older than the loaded pages, or of a project that is not theirs. What does not come back was deleted.
+  const complete = !data.older && data.state?.me?.owner
   useEffect(() => {
-    if (!data.older || !data.media || !data.posts) return
+    if (!data.media || !data.posts || complete) return
     const known = new Set(data.media.map((item) => item.id))
     const missing = [...new Set([...data.posts.flatMap(filesOf), ...wanted])].filter((id) => !known.has(id))
     const parts = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, index * 100 + 100))
     let current = true
     Promise.all(parts.map((ids) => get<Media[]>(`${PATHS.media}?ids=${ids.join(',')}`))).then((found) => current && setExtra(found.flat()), () => {})
     return () => { current = false }
-  }, [data.posts, data.media, data.older, wanted])
+  }, [data.posts, data.media, complete, wanted])
 
   const value = useMemo(() => {
     const ready = (Object.keys(PATHS) as Kind[]).every((kind) => data[kind] !== undefined)

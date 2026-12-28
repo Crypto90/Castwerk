@@ -14,6 +14,9 @@ export const design = {
   '1 page': '1 Seite',
   '{count} pages': '{count} Seiten',
   'Show older files': 'Ältere Dateien zeigen',
+  'New files belong to the project {brand}.': 'Neue Dateien gehören zum Projekt {brand}.',
+  'Another project': 'Anderes Projekt',
+  'This file belongs to another project. You see it because a post in your project uses it. You can use it too, but not change or delete it.': 'Diese Datei gehört zu einem anderen Projekt. Du siehst sie, weil ein Beitrag in deinem Projekt sie verwendet. Du kannst sie auch verwenden, aber nicht ändern oder löschen.',
 
   // uploading
   'Drop images, videos or a PDF here': 'Zieh Bilder, Videos oder ein PDF hierher',
@@ -43,6 +46,7 @@ export const design = {
   'Show it large': 'Groß ansehen',
   'Preview of the picture. Press to show it large.': 'Vorschau des Bildes. Drücken, um es groß zu sehen.',
   'Preview of the picture': 'Vorschau des Bildes',
+  'Belongs to the project': 'Gehört zum Projekt',
   'Save the picture': 'Bild speichern',
   'Saving …': 'Wird gespeichert …',
   'It becomes a new file. Posts with the old one keep it.': 'Es wird eine neue Datei. Beiträge mit der alten behalten sie.',

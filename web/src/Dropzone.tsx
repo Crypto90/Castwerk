@@ -1,23 +1,24 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { fileAddress } from './installation'
 import { t } from './language'
+import { ProjectSelect } from './members'
 import { go } from './route'
-import { useStore } from './store'
+import { filesOf, useStore } from './store'
 import { seconds } from './time'
-import type { Media } from './types'
+import type { Kind, Media } from './types'
 import { Icon } from './ui'
 import { add, cancel, useUploads } from './uploads'
 
 const TYPES = '.jpg,.jpeg,.png,.webp,.heic,.heif,.hif,.avif,.gif,.mp4,.mov,.m4v,.webm,.mkv,.pdf'
 
-/** Upload area for the library, or for a post, or for one account (`pick`) of a post. */
-export function Dropzone({ post = '', pick = '', brand = 0, children }: { post?: string; pick?: string; brand?: number; children?: ReactNode }) {
+/** Upload area for the library of a project, or for a post, or for one account (`pick`) of a post. */
+export function Dropzone({ brand, post = '', pick = '', children }: { brand: number; post?: string; pick?: string; children?: ReactNode }) {
   const store = useStore()
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
   const uploads = useUploads(post, pick)
   const [running] = uploads
-  const take = (files: File[]) => add(files, post, pick, store)
+  const take = (files: File[]) => add(files, brand, post, pick, store)
   const name = running?.source.name ?? ''
   // The editor brings the picture back to this place. Only a stored post has a number in its name.
   const design = () => go(`design?${new URLSearchParams({ post: post.replace(/\D/g, ''), pick, brand: String(brand) })}`)
@@ -56,7 +57,17 @@ export function Tile({ item, onClick, pressed, children }: { item: Media; onClic
   const picture = <img src={fileAddress(item.id, 'thumb')} alt={item.name} loading="lazy" draggable={false} />
   const foot = <span className="foot"><span>{item.kind === 'document' ? 'PDF' : `${item.width}×${item.height}`}</span>{item.kind === 'document' && <span>{pages(item)}</span>}{item.kind === 'video' && <span>{seconds(item.duration)}</span>}</span>
   if (!onClick) return <div className="tile">{picture}{foot}{children}</div>
-  return <button type="button" className="tile" style={{ padding: 0 }} aria-pressed={pressed} title={item.name} onClick={onClick}>{picture}{foot}{pressed && <span className="round corner" style={{ background: 'var(--signal)' }}><Icon name="plus" /></span>}</button>
+  return <button type="button" className="tile" style={{ padding: 0 }} aria-pressed={pressed} title={item.name} onClick={onClick}>{picture}{foot}{children}{pressed && <span className="round corner" style={{ background: 'var(--signal)' }}><Icon name="plus" /></span>}</button>
+}
+
+/** The files somebody can use, of one project or of all. Those of a project that is not theirs are there because a post uses them. */
+export function useFiles(brand: number): Media[] {
+  const { media, posts, file, may } = useStore()
+  const files = useMemo(() => {
+    const others = [...new Set(posts.flatMap(filesOf))].flatMap((id) => file(id) ?? []).filter((item) => !may(item.brand_id))
+    return [...media, ...others].sort((a, b) => b.id - a.id)
+  }, [media, posts, file, may])
+  return brand ? files.filter((item) => item.brand_id === brand) : files
 }
 
 /** The library starts with the newest files. */
@@ -70,4 +81,18 @@ export function OlderFiles() {
     setBusy(false)
   }
   return <button type="button" className="btn" style={{ justifySelf: 'center' }} disabled={busy} onClick={load}>{busy ? t('Loading …') : t('Show older files')}</button>
+}
+
+/** Something to choose in a sheet. It starts with the files of this project. */
+export function Choices({ brand, kind, chosen, onChoose }: { brand: number; kind?: Kind; chosen?: number[]; onChoose: (id: number) => void }) {
+  const { media } = useStore()
+  const [only, setOnly] = useState(() => (media.some((item) => item.brand_id === brand && (!kind || item.kind === kind)) ? brand : 0))
+  const files = useFiles(only).filter((item) => !kind || item.kind === kind)
+  return (
+    <>
+      <ProjectSelect all value={only} onChange={setOnly} />
+      {files.length > 0 && <div className="tiles">{files.map((item) => <Tile key={item.id} item={item} pressed={chosen?.includes(item.id)} onClick={() => onChoose(item.id)} />)}</div>}
+      <OlderFiles />
+    </>
+  )
 }

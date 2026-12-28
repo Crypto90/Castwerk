@@ -7,6 +7,7 @@ import { useStore } from '../store'
 import { bytes } from '../time'
 import type { State } from '../types'
 import { Field, Icon, Sheet, Switch } from '../ui'
+import { usePeople } from './People'
 
 type Overview = {
   /** Without pictures and videos */
@@ -18,11 +19,30 @@ type Overview = {
   restored: { made_at: string | null; missed: number } | null
 }
 type Kept = { size: number; accounts: number; posts: number }
-type Manifest = { made_at: string; castwerk: string; media: boolean; size: number; accounts: number; posts: number }
-type Answer = { restarts: boolean; keeps_password: boolean; old?: boolean; /** The connection broke off before it could say anything */ lost?: boolean }
+/** `made_by` is empty when only one person could sign in, and missing in files of version 0.1. */
+type Manifest = { made_at: string; made_by?: string; castwerk: string; media: boolean; size: number; accounts: number; posts: number }
+type Answer = {
+  restarts: boolean
+  keeps_password: boolean
+  /** Whose password the file has, or with keeps_password, who signs in with that one. Empty when nobody is asked for a name. */
+  name?: string
+  old?: boolean
+  /** The connection broke off before it could say anything */
+  lost?: boolean
+}
 
 /** Set when Castwerk restarts with a backup or with the old state, for the sign-in that follows. */
 export const restored = shared<Answer | null>(null)
+/** For the sign-in page. Where there are several people, a name belongs to every password. */
+export function howToSignIn({ name, keeps_password, old, lost }: Answer): string {
+  if (name && keeps_password) return t('Castwerk is back. {name} signs in with the password from CASTWERK_PASSWORD, everybody else with the one they had then.', { name })
+  if (name && old) return t('The kept state is back. Everybody signs in with the name and password they had then.')
+  if (name) return t('The backup is in place. Everybody signs in with the name and password they had when it was made. The password of the file is the one of {name}.', { name })
+  if (lost) return t('The backup is in place. Sign in with the password it was made with, or with the one from CASTWERK_PASSWORD if you have set that.')
+  if (keeps_password) return t('Castwerk is back. Sign in with the password from CASTWERK_PASSWORD.')
+  if (old) return t('The kept state is back. Sign in with the password it had.')
+  return t('The backup is in place. Sign in with the password it was made with.')
+}
 
 const START = 1_100_000 // the first sealed piece holds what the backup says about itself
 /** Before anybody has signed in, only the time zone of this device is known. */
@@ -31,6 +51,7 @@ const moment = (at: string, timeZone?: string) => new Intl.DateTimeFormat(locale
 export function Backup() {
   const store = useStore()
   const { act } = store
+  const several = (usePeople()?.length ?? 0) > 1
   const [overview, setOverview] = useState<Overview>()
   const [media, setMedia] = useState(true)
   const [password, setPassword] = useState('')
@@ -78,13 +99,14 @@ export function Backup() {
       <p className="muted small">{t('One file with everything you need to go on, also on another computer: accounts with their sign-ins, posts, settings, pictures and videos. It is always encrypted, because whoever can open it can use all your accounts.')}</p>
       <form className="stack" onSubmit={make}>
         <Switch label={t('With pictures and videos')} help={overview && t('The file will take up about {size}.', { size: bytes(overview.size + (media ? overview.media : 0)) })} checked={media} onChange={setMedia} />
-        <Field label={t('Password of this web interface')} help={t('It becomes the password of the file. If you change your password later, older files keep the old one.')}>
+        <Field label={t('Your password')} help={t('It becomes the password of the file. If you change your password later, older files keep the old one.')}>
           {(id) => <input id={id} className="input" type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
         </Field>
         <button className="btn" style={{ justifySelf: 'start' }} disabled={busy}><Icon name="download" size={17} />{busy ? t('Preparing …') : t('Download a backup')}</button>
       </form>
       {name && <p className="note" role="status">{t('The download of {name} has started. Keep the file and its password safe: without the password, nobody can open it, not even you.', { name })}</p>}
       <p className="muted small">{t('API keys, the script for OBS and screenshots are not in the file. Make new keys and download the script again after restoring. On another computer, an Android phone has to be connected again.')}</p>
+      {several && <p className="muted small">{t('The people are in the file too, with their passwords and projects. Links of invitations that are still open are not, so make new ones after restoring. The file only opens with your password, not with the one of another owner.')}</p>}
 
       <div className="row wrap restore">
         <div className="grow" style={{ minWidth: 220 }}>
@@ -114,8 +136,6 @@ export function Backup() {
   )
 }
 
-const LOST: Answer = { restarts: true, keeps_password: false, lost: true }
-
 /** The restored installation knows a password, but not this visitor. Until then the present one may still answer for a moment.
  *  When the answer to the decision got lost, nobody knows whether it arrived: after a minute with the present one it did not. */
 function Restart({ answer, onDone, onNothing }: { answer: Answer | null; onDone: () => void; onNothing?: () => void }) {
@@ -124,12 +144,12 @@ function Restart({ answer, onDone, onNothing }: { answer: Answer | null; onDone:
     const begin = Date.now()
     const timer = setInterval(() => void get<State>('/state').then((state) => {
       if (!state.setup && !state.signed_in) {
-        if (!sure) restored.set(LOST)
+        if (!sure) restored.set(answer)
         onDone()
       } else if (!sure && Date.now() - begin > 60_000) onNothing?.()
     }, () => {}), 1500)
     return () => clearInterval(timer)
-  }, [onDone, onNothing, sure])
+  }, [answer, onDone, onNothing, sure])
   if (!answer) return null
   if (answer.lost) return <p role="status">{t('The connection broke off. Looking whether Castwerk restarts with the backup …')}</p>
   return <p role="status">{answer.restarts ? t('Castwerk restarts with it now. This takes up to a minute, then you can sign in.') : t('Castwerk has ended itself. Start it again, then this page goes on by itself.')}</p>
@@ -195,7 +215,7 @@ export function Restore({ fresh, kept, zone, onStep, onDone }: { fresh?: boolean
       setAnswer(done)
     } catch (problem) {
       if (stop.current?.signal.aborted) return go('confirm')
-      if (decided && !(problem as ApiError).status) return setAnswer(LOST) // it may have arrived, <Restart> finds out
+      if (decided && !(problem as ApiError).status) return setAnswer({ restarts: true, keeps_password: false, name: found?.made_by, lost: true }) // it may have arrived, <Restart> finds out
       setError((problem as Error).message)
       go('confirm')
     }
@@ -233,6 +253,7 @@ export function Restore({ fresh, kept, zone, onStep, onDone }: { fresh?: boolean
       </div>
       <p className="small muted">{t('Afterwards Castwerk is paused, so nothing goes out by itself. Posts whose time has passed are marked as missed, because they may be online already.')}</p>
       <p className="small">{t('API keys and the script for OBS stop working. Make new ones afterwards.')}</p>
+      {found.made_by && <p className="small">{t('Everybody signs in with the name and password they had when the backup was made. The password you have just entered is the one of {name}.', { name: found.made_by })}</p>}
       {!fresh && <p className="small muted">{t('Everything that is in this installation now is replaced. It is kept until the next restore, so you can go back to it.')}</p>}
       {!fresh && <p className="small">{t('Posts and designs that you have not saved are lost.')}</p>}
       {kept && <p className="note warn">{t('This deletes the state that is still kept from last time. Accounts: {accounts}, posts: {posts}. If that is the one you need, close this window and bring it back instead.', { accounts: kept.accounts, posts: kept.posts })}</p>}
@@ -248,7 +269,7 @@ export function Restore({ fresh, kept, zone, onStep, onDone }: { fresh?: boolean
       <Field label={t('Backup file')} help={t('Its name ends with .castwerk')}>
         {(id) => <input id={id} className="input file" type="file" required onChange={(e) => setFile(e.target.files?.[0])} />}
       </Field>
-      <Field label={t('Password of the backup')} help={t('The password of the web interface at the time when the backup was made')}>
+      <Field label={t('Password of the backup')} help={t('The one it was made with. It may be an older one.')}>
         {(id) => <input id={id} className="input" type="password" required autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />}
       </Field>
       {problem}

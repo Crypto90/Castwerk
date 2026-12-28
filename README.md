@@ -179,21 +179,23 @@ Never forward the port in your router.
 git pull && docker compose up -d --build
 ```
 
-**Settings, Backup** makes one file with everything: accounts with their sign-ins, posts, settings, pictures and videos. Without the pictures and
-videos it is small. The file is always encrypted with the password of the web interface, because whoever can open it can use all your accounts.
+**Settings, Backup** makes one file with everything: projects, accounts with their sign-ins, posts, settings, people, pictures and videos. Without the
+pictures and videos it is small. Only an owner can make one. The file is always encrypted with the password of the owner who makes it, because whoever can open it can use all your accounts.
 
-* A file keeps its password. If you change yours later, older files still need the old one, and without it nobody can open them.
+* A file keeps its password. If you change yours later, older files still need the old one, and without it nobody can open them. The password of another owner does not open it either.
 * Castwerk needs a quiet moment for it: no post is being published and no browser window is open.
 * API keys, the script for OBS, screenshots and the pairing with an Android phone are not in the file. After restoring, the old keys and the old script do not work any more, so make new ones.
+* The people are in it with their passwords and projects. Links of invitations that nobody has used yet are not, so make new ones after restoring.
 
 **To restore,** choose **I have a backup** on the first page of a new installation, or **Settings, Backup, Choose a backup** in one that you use already.
-Castwerk checks the whole file before it changes anything, and until then you can stop at any time. Then it restarts, and you sign in with the password of the backup.
+Castwerk checks the whole file before it changes anything, and until then you can stop at any time. Then it restarts, and you sign in with the password of the backup. If there are several people in it, everybody signs in with the name and password they had when it was made.
+Backups made with version 0.1 work too.
 
 * **Switch off the old installation for good.** If two of them run with the same accounts, every planned post goes out twice.
 * After restoring, Castwerk is paused. Posts whose time has passed are marked as missed, because they may be online already. Look through the planner, then end the pause.
 * It was the wrong backup? **Settings, Backup, Bring back the kept state** brings back what was there before, and keeps the other one in its place. Castwerk keeps it until the next restore or until you delete it there, in the folder `before-restore` of the volume `castwerk-data`.
 
-If you set `CASTWERK_PASSWORD` in the container, that password still counts after restoring.
+If you set `CASTWERK_PASSWORD` in the container, that password still counts after restoring, for the first owner in the backup. Everybody else signs in with their own.
 
 In an emergency, you can open a backup by hand. This makes a folder `opened` with everything in it, which can also be used as a data directory: Run it in a folder that belongs
 to your normal user: the program in the container works as user 1000 and has to be allowed to write there.
@@ -202,7 +204,8 @@ to your normal user: the program in the container works as user 1000 and has to 
 docker compose run --rm --entrypoint /opt/venv/bin/python -v "$PWD":/backup castwerk -m castwerk.backup open /backup/castwerk-2027-01-04.castwerk /backup/opened
 ```
 
-Forgot the password? Set `CASTWERK_PASSWORD` in the container, for example in `compose.yaml` under `environment`. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device and deletes all API keys.
+Forgot your password? An owner can make a new link for you under **Settings, People**. If you are the only owner, set `CASTWERK_PASSWORD` in the container, for example in `compose.yaml` under `environment`.
+It becomes the password of the first owner. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device of this owner and deletes their API keys.
 
 ## For developers
 

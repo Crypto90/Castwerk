@@ -415,6 +415,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         return request.client.host if request.client else "?"
 
     def set_cookie(response: Response, user_id: int) -> None:
+        db.update("users", user_id, seen_at=clock.iso(clock.now()))
         response.set_cookie(COOKIE, sessions.create(user_id), max_age=30 * 86400, httponly=True, samesite="strict", secure=config.secure_cookie, path="/")
 
     def first_zone(name: str) -> None:
@@ -1350,7 +1351,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         tested = [row["account_id"] for row in db.all("SELECT account_id FROM checks WHERE shot=?", name)]
         if not any(map(access.sees_target, shown)):
             for account_id in tested or [0]:  # the picture of a check
-                need("accounts", account_id)
+                need("accounts", account_id, MANAGER)
         return FileResponse(config.shots_dir / name, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
 
     # ------------------------------------------------------------ live events
@@ -1382,9 +1383,9 @@ def create_app(config: Config | None = None) -> FastAPI:
 
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
-    app.include_router(checkup.routes(checks))
+    app.include_router(checkup.routes(checks, access))
     app.include_router(live.routes(watchers, access))
-    app.include_router(backup.routes(config, db, publisher, browsers, sessions, client, COOKIE, _local_name))
+    app.include_router(backup.routes(config, db, people, publisher, browsers, sessions, client, COOKIE, _local_name))
 
     # ------------------------------------------------------------ web interface
 

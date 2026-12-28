@@ -2,8 +2,8 @@ import { ApiError, upload } from './api'
 import { shared } from './shared'
 import type { Media } from './types'
 
-/** A file on its way. It belongs to a post, or to one account of a post (`pick`), or only to the library (both are empty). */
-export type Upload = { id: number; post: string; pick: string; source: File; share: number; done?: Media }
+/** A file on its way into a project. It belongs to a post, or to one account of a post (`pick`), or only to the library (both are empty). */
+export type Upload = { id: number; brand: number; post: string; pick: string; source: File; share: number; done?: Media }
 type Helpers = { say: (text: string, bad?: boolean) => void; reload: (kind: 'media') => Promise<void> }
 
 // Kept outside of the pages: an upload goes on while you look at another page, and its post has to know when you come back.
@@ -38,8 +38,8 @@ export function cancel(post: string, pick?: string) {
   if (gone.some((item) => item.id === running?.id)) running?.stop.abort()
 }
 
-export function add(files: File[], post: string, pick: string, helpers: Helpers) {
-  queue.set([...queue.get(), ...files.map((source) => ({ id: ++counter, post, pick, source, share: 0 }))])
+export function add(files: File[], brand: number, post: string, pick: string, helpers: Helpers) {
+  queue.set([...queue.get(), ...files.map((source) => ({ id: ++counter, brand, post, pick, source, share: 0 }))])
   if (!running) work(helpers)
 }
 
@@ -51,12 +51,12 @@ export function resume(helpers: Helpers) {
 /** Files go up one after another, so a home connection is not split between them. */
 async function work({ say, reload }: Helpers) {
   for (let next; (next = queue.get().find((item) => !item.done)); ) {
-    const { id, post, source } = next
+    const { id, brand, post, source } = next
     const stop = new AbortController()
     const change = (part: Partial<Upload>) => queue.set(queue.get().map((item) => (item.id === id ? { ...item, ...part } : item)))
     running = { id, stop }
     try {
-      const done = await upload(source, (share) => change({ share }), stop.signal)
+      const done = await upload(source, (share) => change({ share }), stop.signal, brand)
       await reload('media').catch(() => {})
       if (post) change({ done })
       else forget([next])

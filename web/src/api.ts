@@ -35,7 +35,7 @@ export async function api<T>(method: string, path: string, body?: unknown, heade
     throw new ApiError(t('Castwerk cannot be reached. Is the container running?'), 0)
   }
   const data = await reply.json().catch(() => null)
-  if (reply.status === 401 && path !== '/login') onSignedOut()
+  if (reply.status === 401) onSignedOut()
   if (!reply.ok) throw new ApiError(explain(data, reply.status), reply.status)
   return data as T
 }
@@ -71,5 +71,6 @@ export function send<T>(path: string, content: Blob, name: string, progress: (sh
   })
 }
 
-export const upload = (file: File, progress: (share: number) => void, stop: AbortSignal) =>
-  send<Media>(`/media?name=${encodeURIComponent(file.name)}`, file, file.name, progress, stop)
+/** Without `brand`, the file belongs to the first project of this person. */
+export const upload = (file: File, progress: (share: number) => void, stop: AbortSignal, brand?: number) =>
+  send<Media>(`/media?name=${encodeURIComponent(file.name)}${brand ? `&brand=${brand}` : ''}`, file, file.name, progress, stop)

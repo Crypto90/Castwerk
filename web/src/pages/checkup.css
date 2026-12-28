@@ -18,6 +18,7 @@
 .checkup .weekly .field { justify-items: start; }
 .checkup .weekly .input { height: 38px; }
 .checkup .weekly p { flex: 1 1 200px; padding-bottom: 9px; }
+.checkup .weekly p:only-child { padding-bottom: 0; }
 @keyframes checkup-turn { to { rotate: 360deg; } }
 
 @media (max-width: 760px) {

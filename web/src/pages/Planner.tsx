@@ -2,13 +2,14 @@ import { useMemo, useState, type DragEvent } from 'react'
 import { post as send } from '../api'
 import { fileAddress } from '../installation'
 import { t } from '../language'
+import { AccountBadge, PostStatus, ProjectSelect, useFinisher } from '../members'
 import { go } from '../route'
 import { useStore } from '../store'
 import { useLive } from '../stream'
 import { addDays, clockTime, dayKey, monday, showDay, showMoment, toUtc, weekday } from '../time'
 import type { Post, Target } from '../types'
-import { Badge, Empty, Icon, Segmented, Status, useNow } from '../ui'
-import { NotConnected } from './Composer'
+import { Icon, Segmented, useNow } from '../ui'
+import { NoAccounts, NotConnected } from './Composer'
 
 type View = 'week' | 'month' | 'list'
 const URGENT = ['waiting', 'uncertain', 'failed', 'missed']
@@ -29,7 +30,9 @@ export function Planner() {
   const today = dayKey(new Date(now), tz)
   const [view, setView] = useState<View>(() => (localStorage.getItem('view') as View) || (innerWidth < 760 ? 'list' : 'week'))
   const [cursor, setCursor] = useState(today)
-  const [brandId, setBrandId] = useState(0)
+  const [chosen, setChosen] = useState(0)
+  const brandId = store.brand(chosen)?.id ?? 0
+  const finisher = useFinisher()
 
   const posts = useMemo(() => store.posts.filter((post) => !brandId || post.brand_id === brandId), [store.posts, brandId])
   const byDay = useMemo(() => {
@@ -45,11 +48,11 @@ export function Planner() {
   const drafts = posts.filter((post) => stale(post, now))
   const work = openWork(posts)
   const forStream = posts.filter((post) => post.state === 'live')
-  const [live] = useLive()
-  const sendNow = () => confirm(forStream.length === 1 ? t('Send this post right now, without waiting for your stream?') : t('Send these {count} posts right now, without waiting for your stream?', { count: forStream.length }))
+  const mine = forStream.filter((post) => post.targets.every((target) => store.account(target.account_id))) // the ones that this person may send
+  const sendNow = () => confirm(mine.length === 1 ? t('Send this post right now, without waiting for your stream?') : t('Send these {count} posts right now, without waiting for your stream?', { count: mine.length }))
     && store.act(async () => {
-      const { posts } = await send<{ posts: number }>('/live/now', { posts: forStream.map((post) => post.id) })
-      store.say(!posts ? t('It has just gone out by itself') : store.state.pause ? t('Saved. It goes out when you end the pause') : t('On its way'))
+      const { posts } = await send<{ posts: number }>('/live/now', { posts: mine.map((post) => post.id) })
+      store.say(!posts ? t('It has just gone out by itself') : store.state.pause ? t('Saved. It goes out when the pause ends') : t('On its way'))
       await store.reload('posts')
     })
 
@@ -75,23 +78,13 @@ export function Planner() {
     : view === 'week' ? `${showDay(first, { day: 'numeric', month: 'short' })} – ${showDay(addDays(first, 6), { day: 'numeric', month: 'short', year: 'numeric' })}` : ''
 
   if (!store.accounts.length && !store.posts.length)
-    return (
-      <Empty title={t('Connect your first account')}>
-        <p>{t('Sign in to your platforms once. After that you write a post here, choose where it goes and when, and Castwerk publishes it.')}</p>
-        <a className="btn main-action" href="#/accounts">{t('Add an account')}</a>
-      </Empty>
-    )
+    return <NoAccounts title={t('Connect your first account')}>{t('Sign in to your platforms once. After that you write a post here, choose where it goes and when, and Castwerk publishes it.')}</NoAccounts>
 
   return (
     <>
       <div className="top">
         <h1>{view === 'list' ? t('Planner') : range}</h1>
-        {store.brands.length > 1 && (
-          <select className="input" style={{ width: 'auto' }} aria-label={t('Brand')} value={brandId} onChange={(e) => setBrandId(Number(e.target.value))}>
-            <option value={0}>{t('All brands')}</option>
-            {store.brands.map((brand) => <option key={brand.id} value={brand.id}>{brand.name}</option>)}
-          </select>
-        )}
+        <ProjectSelect all value={brandId} onChange={setChosen} />
         {view !== 'list' && (
           <div className="row" style={{ gap: 4 }}>
             <button className="btn icon" aria-label={t('Earlier')} onClick={() => step(-1)}><Icon name="left" /></button>
@@ -110,13 +103,13 @@ export function Planner() {
               const account = store.account(target.account_id)
               return (
                 <li key={target.id}>
-                  <Badge platform={store.platform(account?.platform ?? '')} size={28} />
+                  <AccountBadge account_id={target.account_id} size={28} />
                   <div className="grow">
                     <div className="clip" style={{ fontWeight: 600 }}>{headline(post)}</div>
-                    <div className="small muted clip">{account?.label}: {target.error || target.hint}</div>
+                    <div className="small muted clip">{account?.label ?? t('An account of another project')}: {target.error || (target.status === 'waiting' && finisher(target, post.brand_id)) || target.hint}</div>
                   </div>
-                  <Status value={target.status} />
-                  <a className="btn small" href={`#/post/${post.id}`}>{target.status === 'waiting' ? t('Finish it') : t('Look at it')}</a>
+                  <PostStatus post={post} targets={[target]} value={target.status} />
+                  <a className="btn small" href={`#/post/${post.id}`}>{target.status === 'waiting' && !finisher(target, post.brand_id) ? t('Finish it') : t('Look at it')}</a>
                 </li>
               )
             })}
@@ -128,10 +121,8 @@ export function Planner() {
       {forStream.length > 0 && (
         <section className="agenda">
           <div>
-            <div className="row" style={{ paddingBottom: 6 }}><h3 className="grow" style={{ padding: 0 }}>{t('When you go live')}</h3><button type="button" className="btn small quiet" onClick={sendNow}>{t('Send now')}</button></div>
-            {forStream.map((post) => <Line key={post.id} post={post} />)}
-            <NotConnected live={live} />
-            {live?.note && <p className="small muted" style={{ paddingTop: 6 }}>{live.note}</p>}
+            <div className="row" style={{ paddingBottom: 6 }}><h3 className="grow" style={{ padding: 0 }}>{t('When you go live')}</h3>{mine.length > 0 && <button type="button" className="btn small quiet" onClick={sendNow}>{t('Send now')}</button>}</div>
+            {store.brands.filter((brand) => forStream.some((post) => post.brand_id === brand.id)).map((brand) => <ForStream key={brand.id} brand={brand.id} posts={forStream.filter((post) => post.brand_id === brand.id)} />)}
           </div>
         </section>
       )}
@@ -144,6 +135,18 @@ export function Planner() {
           <div><h3>{t('Drafts')}</h3>{drafts.map((post) => <Line key={post.id} post={post} />)}</div>
         </section>
       )}
+    </>
+  )
+}
+
+/** Every project has a stream of its own. */
+function ForStream({ brand, posts }: { brand: number; posts: Post[] }) {
+  const [live] = useLive(brand)
+  return (
+    <>
+      {posts.map((post) => <Line key={post.id} post={post} />)}
+      <NotConnected live={live} />
+      {live?.note && <p className="small muted" style={{ paddingTop: 6 }}>{live.note}</p>}
     </>
   )
 }
@@ -219,7 +222,7 @@ function Card({ post }: { post: Post }) {
   const cover = store.file(post.media[0])
   return (
     <button className={`card ${post.state === 'done' ? 'done' : ''}`} style={colorOf(store.brand(post.brand_id)?.color)} onClick={() => go(`post/${post.id}`)} {...dragging(post)}>
-      <span className="time">{clockTime(post.scheduled_at!, store.settings.timezone)}{post.repeat && <Icon name="repeat" size={13} />}<span style={{ marginLeft: 'auto' }}>{post.state !== 'scheduled' && <Status value={post.state} />}</span></span>
+      <span className="time">{clockTime(post.scheduled_at!, store.settings.timezone)}{post.repeat && <Icon name="repeat" size={13} />}<span style={{ marginLeft: 'auto' }}>{post.state !== 'scheduled' && <PostStatus post={post} />}</span></span>
       {cover && <img className="shot" src={fileAddress(cover.id, 'thumb')} alt="" loading="lazy" draggable={false} />}
       <span className="what">{headline(post)}</span>
       <Where post={post} />
@@ -227,10 +230,7 @@ function Card({ post }: { post: Post }) {
   )
 }
 
-function Where({ post, size = 20 }: { post: Post; size?: number }) {
-  const store = useStore()
-  return <span className="where">{post.targets.map((target) => <Badge key={target.id} platform={store.platform(store.account(target.account_id)?.platform ?? '')} size={size} />)}</span>
-}
+const Where = ({ post }: { post: Post }) => post.targets.length > 0 && <span className="where">{post.targets.map((target) => <AccountBadge key={target.id} account_id={target.account_id} size={20} />)}</span>
 
 function Month({ cursor, today, byDay, drop, onDay }: { cursor: string; today: string; byDay: Days; drop: Drop; onDay: (day: string) => void }) {
   const store = useStore()
@@ -289,8 +289,8 @@ function Line({ post }: { post: Post }) {
     <button className="line" style={colorOf(store.brand(post.brand_id)?.color)} onClick={() => go(`post/${post.id}`)}>
       <b className={time ? '' : 'small'}>{time ? clockTime(post.scheduled_at!, store.settings.timezone) : post.state === 'live' ? t('Live') : t('Draft')}</b>
       {store.file(post.media[0]) ? <img src={fileAddress(post.media[0], 'thumb')} alt="" loading="lazy" /> : <span className="blank" />}
-      <span className="grow" style={{ display: 'grid', gap: 5 }}><span className="clip">{headline(post)}</span><Where post={post} /></span>
-      {(post.state === 'draft' ? time : post.state !== 'scheduled') && <Status value={post.state} />}
+      <span className="grow" style={{ display: 'grid', gap: 5 }}><span className="clip">{headline(post)}</span><span className="row" style={{ gap: 9 }}><Where post={post} />{store.state.names && post.made_by && <span className="small muted clip">{t('by {name}', { name: post.made_by })}</span>}</span></span>
+      {(post.state === 'draft' ? time : post.state !== 'scheduled') && <PostStatus post={post} />}
     </button>
   )
 }

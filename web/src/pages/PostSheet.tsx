@@ -4,11 +4,12 @@ import { fileAddress } from '../installation'
 import { t, type Text } from '../language'
 import { BrowserScreen, PhoneScreen } from '../Live'
 import { withScheme } from '../link'
+import { AccountBadge, PostStatus, useFinisher } from '../members'
 import { go } from '../route'
 import { useStore } from '../store'
 import { clockTime, showMoment } from '../time'
 import type { LogLine, Post, Target } from '../types'
-import { Badge, Empty, Field, Icon, Sheet, Status } from '../ui'
+import { Badge, Empty, Field, Icon, Sheet } from '../ui'
 import { forget } from './Composer'
 
 const REPEATS: Record<string, Text> = {
@@ -55,10 +56,25 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
         )}
         {post.state === 'live' && <p className="small muted row"><Icon name="repeat" size={15} />{post.on_live === 'once' ? t('Goes out once, when your next stream starts') : t('Goes out every time your stream starts')}</p>}
         {post.repeat && <p className="small muted row"><Icon name="repeat" size={15} />{t(REPEATS[post.repeat])}</p>}
+        {store.state.names && post.made_by && <p className="small muted">{t('Written by {name}', { name: post.made_by })}</p>}
       </div>
-      <div>{post.targets.map((target) => <TargetRow key={target.id} post={post} target={target} />)}</div>
+      <div>{post.targets.map((target) => (store.account(target.account_id) ? <TargetRow key={target.id} post={post} target={target} /> : <ForeignRow key={target.id} post={post} target={target} />))}</div>
       {!post.targets.length && <p className="muted">{t('No account is selected yet.')}</p>}
     </Sheet>
+  )
+}
+
+/** The account belongs to a project in which this person is no member, so the server answers nothing about it. */
+function ForeignRow({ post, target }: { post: Post; target: Target }) {
+  return (
+    <article className="target">
+      <div className="row">
+        <AccountBadge account_id={target.account_id} size={30} />
+        <div className="grow" style={{ fontWeight: 600 }}>{t('An account of another project')}</div>
+        <PostStatus post={post} targets={[target]} value={post.state === 'live' && target.status === 'draft' ? 'live' : target.status} />
+      </div>
+      <p className="small muted">{t('Only somebody who is in that project too can do something here.')}</p>
+    </article>
   )
 }
 
@@ -81,7 +97,7 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
     return ok
   }
   const visible = method === 'browser' ? !!account?.window : method === 'phone'
-  const canHelp = method !== 'token'
+  const somebody = useFinisher()(target, post.brand_id) // who presses the button, if it is not this person
   const ready = visible && !!target.shot && !target.error // it is filled in already, and not only its time has come
   const own = target.options.media as number[] | undefined
   // The limits of an account and a second try move a post to a later time than the planned one.
@@ -91,21 +107,23 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
       <div className="row">
         <Badge platform={platform} size={30} />
         <div className="grow"><div className="clip" style={{ fontWeight: 600 }}>{account?.label}</div><div className="small muted">{platform?.name}, {type?.label ?? target.post_type}</div></div>
-        <Status value={post.state === 'live' && status === 'draft' ? 'live' : status === 'running' && target.resume ? 'filling' : status} />
+        <PostStatus post={post} targets={[target]} value={post.state === 'live' && status === 'draft' ? 'live' : status === 'running' && target.resume ? 'filling' : status} />
       </div>
       {own && (own.length > 0 || post.media.length > 0) && <p className="small muted">{!own.length ? t('Goes out without the images and videos above') : own.length === 1 ? t('Has its own file instead of the ones above') : t('Has its own {count} files instead of the ones above', { count: own.length })}</p>}
-      {status === 'queued' && store.state.pause && Date.parse(target.due_at!) <= Date.now() && <p className="note warn">{t('Castwerk is paused. This goes out when you end the pause.')}</p>}
+      {status === 'queued' && store.state.pause && Date.parse(target.due_at!) <= Date.now() && <p className="note warn">{t('Castwerk is paused. This goes out when the pause ends.')}</p>}
       {later && <p className="note warn">{t('Later than planned: {moment} at the earliest.', { moment: showMoment(target.due_at!, store.settings.timezone) })}{target.hint && ` ${target.hint}`}</p>}
       {target.error && <p className={`note ${status === 'queued' ? 'warn' : status === 'cancelled' ? '' : 'bad'}`}>{target.error}{status === 'queued' && target.due_at && ` ${t('Next try at {time}.', { time: clockTime(target.due_at, store.settings.timezone) })}`}</p>}
-      {target.hint && !later && <p className="small muted">{target.hint}</p>}
+      {status === 'waiting' && somebody
+        ? <p className="note">{somebody}</p>
+        : target.hint && !later && <p className="small muted">{target.hint}</p>}
       {target.url && <a className="row" style={{ gap: 6 }} href={target.url} target="_blank" rel="noreferrer"><Icon name="out" size={15} /><span className="clip">{target.url}</span></a>}
 
       <div className="row wrap">
-        {status === 'waiting' && visible && <button className={`btn small ${ready ? 'main-action' : ''}`} onClick={() => setLive(true)}><Icon name={method === 'phone' ? 'phone' : 'window'} size={16} />{method === 'phone' ? t('Open the phone') : t('Open the window')}</button>}
-        {canHelp && ['waiting', 'queued', 'failed', 'missed'].includes(status) && <button className={`btn small ${status === 'waiting' && !ready ? 'main-action' : ''}`} disabled={busy} onClick={() => run('assist', t('Filling it in for you'))}>{status === 'waiting' && target.shot ? t('Fill in again') : t('Fill in, I press the button')}</button>}
+        {status === 'waiting' && visible && !somebody && <button className={`btn small ${ready ? 'main-action' : ''}`} onClick={() => setLive(true)}><Icon name={method === 'phone' ? 'phone' : 'window'} size={16} />{method === 'phone' ? t('Open the phone') : t('Open the window')}</button>}
+        {method !== 'token' && !somebody && ['waiting', 'queued', 'failed', 'missed'].includes(status) && <button className={`btn small ${status === 'waiting' && !ready ? 'main-action' : ''}`} disabled={busy} onClick={() => run('assist', t('Filling it in for you'))}>{status === 'waiting' && target.shot ? t('Fill in again') : t('Fill in, I press the button')}</button>}
         {['waiting', 'uncertain', 'failed', 'missed'].includes(status) && <button className="btn small" disabled={busy} onClick={() => setConfirming(true)}>{t('It is online')}</button>}
         {['waiting', 'uncertain'].includes(status) && <button className="btn small" disabled={busy} onClick={() => run('confirm', undefined, { posted: false })}>{t('It is not online')}</button>}
-        {['failed', 'missed', 'cancelled'].includes(status) && <button className="btn small" disabled={busy} onClick={() => run('retry', store.state.pause ? t('It goes out when you end the pause') : t('Trying again'))}>{t('Post it now')}</button>}
+        {['failed', 'missed', 'cancelled'].includes(status) && <button className="btn small" disabled={busy} onClick={() => run('retry', store.state.pause ? t('It goes out when the pause ends') : t('Trying again'))}>{t('Post it now')}</button>}
         {['draft', 'queued', 'failed', 'missed', 'cancelled'].includes(status) && <button className="btn small" disabled={busy} title={t('Do everything except the last click and show a picture')} onClick={() => run('rehearse', t('Rehearsal started'))}>{t('Rehearse')}</button>}
         {['queued', 'waiting', 'failed', 'missed'].includes(status) && <button className="btn small quiet" disabled={busy} onClick={() => run('cancel', t('Skipped'))}>{t('Skip this one')}</button>}
         {status !== 'draft' || target.shot || target.hint || target.error ? <button className="btn small quiet" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('Hide log') : t('Show log')}</button> : null}

@@ -1,3 +1,4 @@
+# ruff: noqa: F811 - fixtures of other files are imported
 """The check-up with a fake platform and a clock that the test moves. Nothing leaves the machine."""
 
 import asyncio
@@ -11,6 +12,8 @@ import httpx
 import pytest
 from conftest import FakeBrowsers
 from fastapi import FastAPI
+from test_api import client, fake, guest  # noqa: F401
+from test_people import office  # noqa: F401
 
 from castwerk import checkup, clock
 from castwerk.app import create_app
@@ -20,6 +23,7 @@ from castwerk.compose import check_target
 from castwerk.db import Database
 from castwerk.events import Bus
 from castwerk.media import MediaRule, Pipeline, probe
+from castwerk.people import Access, Person, current
 from castwerk.platforms import DRIVERS, instagram
 from castwerk.platforms.base import Driver, DriverError, NeedsHuman, NeedsLogin, Option, PageChanged, Platform, PostType, Result, answers_of
 from castwerk.publisher import Publisher
@@ -137,7 +141,7 @@ async def test_everything_is_rehearsed_and_nothing_is_published(station):
     assert [job.options for job in station.jobs if job.account["id"] == second] == [
         {"tone": "loud"}, {"tone": "loud", "answers": ["Answer 1", "Answer 2"]},
     ]
-    assert not station.db.all("SELECT * FROM posts") and not station.db.all("SELECT * FROM media") and not station.checkup.running
+    assert not station.db.all("SELECT * FROM posts") and not station.db.all("SELECT * FROM media") and not station.checkup.running()
 
 
 async def test_the_real_button_cannot_be_reached(station):
@@ -291,12 +295,12 @@ async def test_a_post_that_is_due_soon_goes_first(station):
     target = station.post(busy, minutes=10)
     station.checkup.start()
     work = asyncio.create_task(station.finish())
-    await station.until(lambda: station.checkup._waits)
+    await station.until(lambda: station.checkup.state()["waits"])
     assert station.results(busy) == {"post": "waiting", "poll": "waiting"} and station.results(other) == {"post": "passed", "poll": "passed"}
     assert station.checkup.state()["waits"] == "Waits until the planned posts are out."
     station.db.update("targets", target, due_at=clock.iso(MONDAY + timedelta(minutes=11)))
     await work
-    assert station.results(busy) == {"post": "passed", "poll": "passed"} and not station.checkup._waits
+    assert station.results(busy) == {"post": "passed", "poll": "passed"} and not station.checkup.state()["waits"]
 
 
 async def test_a_post_that_comes_due_while_the_sample_is_made(station, monkeypatch):
@@ -310,7 +314,7 @@ async def test_a_post_that_comes_due_while_the_sample_is_made(station, monkeypat
     monkeypatch.setattr(station.checkup, "_media", slow)
     station.checkup.start()
     work = asyncio.create_task(station.finish())
-    await station.until(lambda: station.checkup._waits)
+    await station.until(lambda: station.checkup.state()["waits"])
     assert not station.jobs and station.check(account)["status"] == "waiting"
     station.db.update("targets", came[0], status="done")
     await work
@@ -322,7 +326,7 @@ async def test_an_account_that_is_busy_is_left_alone(station):
     station.publisher._busy_accounts.add(account)
     station.checkup.start()
     work = asyncio.create_task(station.finish())
-    await station.until(lambda: station.checkup._waits)
+    await station.until(lambda: station.checkup.state()["waits"])
     assert not station.jobs
     station.publisher._busy_accounts.discard(account)
     await work
@@ -336,7 +340,7 @@ async def test_no_check_when_all_places_are_taken(station):
         await limit.acquire()
     station.checkup.start()
     work = asyncio.create_task(station.finish())
-    await station.until(lambda: station.checkup._waits)
+    await station.until(lambda: station.checkup.state()["waits"])
     assert not station.jobs
     limit.release()
     await work
@@ -666,7 +670,7 @@ async def test_after_a_restart_nothing_looks_as_if_it_still_ran(station):
     station.boot()
     run = asyncio.create_task(station.checkup.run())
     await station.until(lambda: set(station.results(account).values()) == {"skipped"})
-    assert "restarted" in station.check(account)["message"] and not station.checkup.running
+    assert "restarted" in station.check(account)["message"] and not station.checkup.running()
     station.behave = station.rehearse
     station.checkup.start()
     await station.until(lambda: set(station.results(account).values()) == {"passed"})
@@ -689,7 +693,7 @@ async def test_stop_keeps_the_last_results(station):
     work = asyncio.create_task(station.finish())
     await started.wait()
     station.checkup.stop()
-    assert station.results(first) == {"post": "running", "poll": "failed"} and station.results(second) == {} and station.checkup.running
+    assert station.results(first) == {"post": "running", "poll": "failed"} and station.results(second) == {} and station.checkup.running()
     go_on.set()
     await work
     assert station.results(first) == {"post": "passed", "poll": "failed"} and station.check(first, "poll")["message"] == "could not find “next”"
@@ -726,7 +730,7 @@ async def test_an_account_that_was_removed_meanwhile(station):
     station.checkup.start()
     station.db.run("DELETE FROM accounts WHERE id=?", second)
     station.checkup.stop()
-    assert not station.checkup.running
+    assert not station.checkup.running()
 
 
 # ---------------------------------------------------------------- every week
@@ -738,8 +742,13 @@ def weekly(station):
     station.db.set_setting("timezone", "Europe/Berlin")
     station.time = MONDAY - timedelta(days=2)
     station.checkup._start_weekly()  # the choice is a few days old
-    assert not station.checkup.running
+    assert not station.checkup.running()
     return station
+
+
+def notify(station, project: int, wanted: str = "problems", address: str = "https://ntfy.example/x", language: str = "") -> None:
+    for key, value in (("notify_url", address), ("notify_on", wanted), ("notify_language", language)):
+        station.db.of(project).set_setting(key, value)
 
 
 async def test_once_a_week_at_the_chosen_time(weekly):
@@ -758,15 +767,15 @@ async def test_not_twice_after_a_restart_or_another_choice(weekly):
     weekly.checkup._start_weekly()  # and the power fails
     weekly.boot()
     weekly.checkup._start_weekly()
-    assert not weekly.checkup.running
+    assert not weekly.checkup.running()
     weekly.db.set_setting("checkup_day", 3)
     weekly.checkup._start_weekly()
     weekly.time += timedelta(days=3)
     weekly.checkup._start_weekly()
-    assert not weekly.checkup.running
+    assert not weekly.checkup.running()
     weekly.time += timedelta(days=7)
     weekly.checkup._start_weekly()
-    assert weekly.checkup.running
+    assert weekly.checkup.running()
 
 
 @pytest.mark.parametrize(("hours", "starts"), [(23, True), (25, False)])
@@ -775,7 +784,7 @@ async def test_later_when_the_computer_was_off(weekly, hours, starts):
     weekly.time = MONDAY + timedelta(hours=hours)
     weekly.boot()
     weekly.checkup._start_weekly()
-    assert weekly.checkup.running is starts
+    assert weekly.checkup.running() is starts
 
 
 async def test_a_time_that_was_over_when_it_was_chosen_does_not_count(station):
@@ -783,11 +792,11 @@ async def test_a_time_that_was_over_when_it_was_chosen_does_not_count(station):
     station.time = MONDAY + timedelta(hours=3)
     station.db.set_setting("checkup", "weekly")
     station.checkup._start_weekly()
-    assert not station.checkup.running
+    assert not station.checkup.running()
     assert station.checkup.state()["next_run"] == clock.iso(MONDAY + timedelta(days=7, hours=-1))  # summer time has begun
     station.time = MONDAY + timedelta(days=7)
     station.checkup._start_weekly()
-    assert station.checkup.running
+    assert station.checkup.running()
 
 
 async def test_a_time_only_seconds_away_counts(station):
@@ -798,7 +807,7 @@ async def test_a_time_only_seconds_away_counts(station):
     station.checkup.plan()  # this happens when the settings are saved
     station.time = MONDAY + timedelta(seconds=15)
     station.checkup._start_weekly()
-    assert station.checkup.running and station.checkup.state()["next_run"] == clock.iso(MONDAY + timedelta(days=7, hours=-1))  # summer time has begun
+    assert station.checkup.running() and station.checkup.state()["next_run"] == clock.iso(MONDAY + timedelta(days=7, hours=-1))  # summer time has begun
 
 
 async def test_the_day_is_changed_after_this_week_had_its_run(weekly):
@@ -811,10 +820,10 @@ async def test_the_day_is_changed_after_this_week_had_its_run(weekly):
     promised = clock.parse(weekly.checkup.state()["next_run"])
     weekly.time = MONDAY + timedelta(days=2, minutes=1)
     weekly.checkup._start_weekly()
-    assert not weekly.checkup.running and promised > weekly.time
+    assert not weekly.checkup.running() and promised > weekly.time
     weekly.time = promised
     weekly.checkup._start_weekly()
-    assert weekly.checkup.running
+    assert weekly.checkup.running()
 
 
 async def test_never_and_paused(weekly):
@@ -822,20 +831,20 @@ async def test_never_and_paused(weekly):
     weekly.time = MONDAY
     weekly.db.set_setting("pause", True)
     weekly.checkup._start_weekly()
-    assert not weekly.checkup.running
+    assert not weekly.checkup.running()
     weekly.db.set_setting("pause", False)
     weekly.checkup._start_weekly()
     weekly.db.set_setting("pause", True)  # also in the middle
     work = asyncio.create_task(weekly.finish())
-    await weekly.until(lambda: weekly.checkup._waits)
-    assert "paused" in weekly.checkup._waits and not weekly.jobs
+    await weekly.until(lambda: weekly.checkup.state()["waits"])
+    assert "paused" in weekly.checkup.state()["waits"] and not weekly.jobs
     weekly.db.set_setting("pause", False)
     await work
     assert weekly.check(account)["status"] == "passed"
     weekly.time += timedelta(days=7)
     weekly.db.set_setting("checkup", "never")
     weekly.checkup._start_weekly()
-    assert not weekly.checkup.running
+    assert not weekly.checkup.running()
 
 
 @pytest.mark.parametrize(("wanted", "red", "sent"), [
@@ -848,8 +857,7 @@ async def test_one_message_about_a_weekly_run(weekly, monkeypatch, wanted, red, 
         texts.append((address, text))
 
     monkeypatch.setattr(checkup, "send_notification", send)
-    weekly.db.set_setting("notify_url", "https://ntfy.example/x")
-    weekly.db.set_setting("notify_on", wanted)
+    notify(weekly, 1, wanted)
     weekly.account()
     weekly.used.add(weekly.account("web"))  # its window is open
     if red:
@@ -874,7 +882,7 @@ async def test_an_account_that_is_signed_out_is_a_problem(weekly, monkeypatch):
         texts.append(text)
 
     monkeypatch.setattr(checkup, "send_notification", send)
-    weekly.db.set_setting("notify_url", "https://ntfy.example/x")
+    notify(weekly, 1)
     weekly.account(), weekly.account("web", status="needs_login")
     weekly.time = MONDAY
     weekly.checkup._start_weekly()
@@ -885,8 +893,7 @@ async def test_an_account_that_is_signed_out_is_a_problem(weekly, monkeypatch):
 async def test_no_message_after_stop(weekly, monkeypatch):
     texts = []
     monkeypatch.setattr(checkup, "send_notification", lambda *text: texts.append(text))
-    weekly.db.set_setting("notify_url", "https://ntfy.example/x")
-    weekly.db.set_setting("notify_on", "all")
+    notify(weekly, 1, "all")
     weekly.account()
     weekly.time = MONDAY
 
@@ -904,11 +911,13 @@ async def test_no_message_after_stop(weekly, monkeypatch):
 
 
 @asynccontextmanager
-async def web(station):
+async def web(station, person: Person = Person(1, "Owner", True)):
     app = FastAPI()
-    app.include_router(checkup.routes(station.checkup))
+    app.include_router(checkup.routes(station.checkup, Access(station.db)))
+    before = current.set(person)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://castwerk.local") as client:
         yield client
+    current.reset(before)
 
 
 async def test_the_endpoints(station):
@@ -917,22 +926,23 @@ async def test_the_endpoints(station):
     async with web(station) as client:
         events = station.bus.subscribe()
         assert (await client.get("/api/checkup")).json() | {"checks": 0} == {
-            "running": False, "current": None, "left": 0, "waits": "", "last_run": None, "next_run": None, "checks": 0,
+            "running": False, "current": None, "left": 0, "waits": "", "last_run": None, "next_run": None, "silent": [1], "checks": 0,
         }
         for body, code in (
             ({"account_id": 99}, 404), ({"account_id": 99, "post_type": "post"}, 404), ({"account_id": account, "post_type": "nothing"}, 422),
             ({"post_type": "post"}, 422), ({"account_id": phone}, 409),
         ):
             assert (await client.post("/api/checkup", json=body)).status_code == code, body
-        assert not station.checkup.running and not station.checkup.state()["last_run"]
+        assert not station.checkup.running() and not station.checkup.state()["last_run"]
         state = (await client.post("/api/checkup", json={})).json()
-        assert state["running"] and state["left"] == 3 and state["last_run"] == clock.iso(MONDAY)
+        assert state["running"] and state["left"] == 3 and not state["last_run"]
         for body in ({}, {"account_id": account}):
             assert (await client.post("/api/checkup", json=body)).status_code == 409
         # A single one can be queued, and it comes first. Asking twice changes nothing.
         for post_type, left in (("clip", 4), ("post", 4), ("post", 4)):
             assert (await client.post("/api/checkup", json={"account_id": odd, "post_type": post_type})).json()["left"] == left
         await station.finish()
+        assert station.checkup.state()["last_run"] == clock.iso(MONDAY)
         assert [(job.account["id"], job.post_type) for job in station.jobs] == [(odd, "post"), (odd, "clip"), (account, "post"), (account, "poll")]
         shown = [(check["account_id"], check["post_type"], check["status"]) for check in (await client.get("/api/checkup")).json()["checks"]]
         assert shown == [
@@ -976,6 +986,250 @@ async def test_not_for_scripts_and_not_for_strangers(config):
             assert [(await client.request(method, "/api/checkup", json={}, headers=script)).status_code for method in ("GET", "POST", "DELETE")] == [403] * 3
     finally:
         app.state.db.close()
+
+
+# ---------------------------------------------------------------- several projects
+
+WHO = ("owner", "manager", "editor", "stranger", "lonely", "nobody")
+CHECKUP = {  # who gets an answer, see the table in test_people.py. The stranger manages the second project and gets nothing of the first one
+    ("GET", None): {"editor": 403, "lonely": 403},
+    ("DELETE", None): {"editor": 403, "lonely": 403},
+    ("POST", "everything"): {"editor": 403, "lonely": 403},
+    ("POST", "account"): {"editor": 403, "lonely": 403, "stranger": 404},
+    ("POST", "one type"): {"editor": 403, "lonely": 403, "stranger": 404},
+}
+
+
+@pytest.mark.parametrize(("method", "what"), CHECKUP, ids=str)
+async def test_who_may_do_what_with_the_checkup(office, monkeypatch, method, what):
+    monkeypatch.setattr(Checkup, "_work", lambda _self: asyncio.sleep(0))  # what is started stays in the queue
+    body = {"account": {"account_id": office.account_id}, "one type": {"account_id": office.account_id, "post_type": "post"}, "everything": {}}.get(what)
+    for who in WHO:
+        reply = await office.ask(who, method, "/api/checkup", body)
+        assert reply.status_code == {"nobody": 401, **CHECKUP[method, what]}.get(who, 200), (who, reply.text)
+        if reply.status_code == 200:
+            shown = {check["account_id"] for check in reply.json()["checks"]}
+            assert shown == {"owner": {office.account_id, office.other}, "stranger": {office.other}}.get(who, {office.account_id}), who
+        await office.ask("owner", "DELETE", "/api/checkup")
+
+
+async def test_the_picture_of_a_check_is_not_for_editors(office):
+    shot = "a" * 24 + ".jpg"
+    (office.client.config.shots_dir / shot).write_bytes(b"picture")
+    office.db.insert("checks", account_id=office.account_id, post_type="post", status="failed", shot=shot)
+    for who, code in (("owner", 200), ("manager", 200), ("editor", 403), ("stranger", 404), ("lonely", 404), ("nobody", 401)):
+        assert (await office.ask(who, "GET", f"/api/shots/{shot}")).status_code == code, who
+
+
+FIRST, SECOND = Person(2, "First", roles={1: "manager"}), Person(3, "Second", roles={2: "manager"})
+OWNER = Person(1, "Owner", True)
+
+
+@pytest.fixture
+def two(station):
+    """Two projects with an account in each of them, and `ask` for whoever wants something."""
+    station.db.insert("brands", name="Second", created_at="now")
+    station.first, station.second = station.account(), station.account()
+    station.db.update("accounts", station.second, brand_id=2, label="Another")
+
+    async def ask(person: Person, method: str = "GET", **body) -> dict:
+        async with web(station, person) as client:
+            reply = await client.request(method, "/api/checkup", json=body or ({} if method == "POST" else None))
+            return reply.json() if reply.status_code == 200 else {"code": reply.status_code, **reply.json()}
+
+    station.ask = ask
+    return station
+
+
+@asynccontextmanager
+async def at_work(station):
+    """The first check of the queue runs until the end of the block."""
+    started, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(job):
+        started.set()
+        await go_on.wait()
+        job.commit()
+
+    station.behave = slow
+    work = asyncio.create_task(station.finish())
+    await asyncio.wait_for(started.wait(), 10)
+    yield
+    go_on.set()
+    await work
+
+
+async def test_a_manager_checks_everything_of_their_own_projects(two):
+    state = await two.ask(SECOND, "POST")
+    assert state["left"] == 2 and {check["account_id"] for check in state["checks"]} == {two.second}
+    await two.finish()
+    assert two.results(two.second) == {"post": "passed", "poll": "passed"} and two.results(two.first) == {}
+    both = Person(4, "Both", roles={1: "manager", 2: "manager"})
+    assert (await two.ask(both, "POST"))["left"] == 4
+    assert (await two.ask(OWNER))["left"] == 4
+
+
+async def test_an_editor_of_one_project_who_manages_another(two):
+    mixed = Person(4, "Mixed", roles={1: "editor", 2: "manager"})
+    assert {check["account_id"] for check in (await two.ask(mixed))["checks"]} == {two.second}
+    assert (await two.ask(mixed, "POST", account_id=two.first))["code"] == 403
+    assert (await two.ask(mixed, "POST"))["left"] == 2 and two.results(two.first) == {}
+
+
+async def test_what_runs_in_another_project_is_not_told(two):
+    await two.ask(FIRST, "POST")
+    async with at_work(two):
+        state = await two.ask(SECOND)
+        assert (state["running"], state["current"], state["left"], state["waits"], state["last_run"]) == (False, None, 0, "", None)
+        state = await two.ask(SECOND, "POST")  # it is not in the way of their own checks
+        assert (state["running"], state["current"], state["left"], state["waits"]) == (True, None, 2, "Another check comes first.")
+        assert {check["account_id"] for check in state["checks"]} == {two.second}
+        assert (await two.ask(SECOND, "POST"))["code"] == 409
+        state = await two.ask(FIRST)
+        assert (state["current"], state["left"], state["waits"]) == ({"account_id": two.first, "post_type": "post"}, 1, "")
+        state = await two.ask(OWNER)
+        assert (state["current"], state["left"], state["waits"]) == ({"account_id": two.first, "post_type": "post"}, 3, "")
+    assert two.active == 0 and two.most == 1 and len(two.jobs) == 4  # one queue for all of them
+
+
+async def test_stop_only_ends_the_own_checks(two):
+    await two.ask(FIRST, "POST")
+    async with at_work(two):
+        await two.ask(SECOND, "POST")
+        assert (await two.ask(SECOND, "DELETE"))["running"] is False
+        assert two.results(two.second) == {} and two.results(two.first) == {"post": "running", "poll": "waiting"}
+        assert not two.checkup.current.stopped
+        await two.ask(SECOND, "POST")
+        state = await two.ask(FIRST, "DELETE")
+        assert state["running"] and state["left"] == 0 and two.checkup.current.stopped
+        assert two.results(two.second) == {"post": "waiting", "poll": "waiting"}
+    assert two.results(two.first) == {"post": "passed"} and two.results(two.second) == {"post": "passed", "poll": "passed"}
+
+
+async def test_the_owner_stops_all_of_them(two):
+    await two.ask(FIRST, "POST")
+    await two.ask(SECOND, "POST")
+    assert (await two.ask(OWNER, "DELETE"))["running"] is False and not two.checkup._queue
+
+
+async def test_everybody_reads_why_their_own_checks_wait(two, monkeypatch):
+    """The weekly run waits for the end of the pause, and a check in the other project for a post."""
+    two.db.set_setting("pause", True)
+    two.checkup.start(weekly=True, projects={1})
+    two.checkup.start_one(two.second, "post")
+    monkeypatch.setattr(two.publisher, "free", lambda *_: False)
+    assert two.checkup._next() is None
+    assert "paused" in (await two.ask(FIRST))["waits"] and "planned posts" in (await two.ask(SECOND))["waits"]
+
+
+async def test_the_last_run_of_others_is_not_shown(two):
+    await two.ask(FIRST, "POST")
+    await two.finish()
+    assert (await two.ask(FIRST))["last_run"] == (await two.ask(OWNER))["last_run"] == clock.iso(MONDAY)
+    assert (await two.ask(SECOND))["last_run"] is None
+
+
+async def test_only_the_owner_starts_a_check_on_the_phone(two):
+    odd = two.account("odd")
+    [story] = [check for check in (await two.ask(FIRST))["checks"] if check["post_type"] == "story"]
+    assert not story["may_start"] and "only the owner" in story["alone"]
+    refusal = await two.ask(FIRST, "POST", account_id=odd, post_type="story")
+    assert refusal["code"] == 403 and "phone" in refusal["detail"] and not two.checkup.running()
+    state = await two.ask(FIRST, "POST", account_id=odd, post_type="clip")  # it leaves something behind, but it needs no phone
+    assert state["left"] == 1 and all(check["may_start"] for check in state["checks"] if check["post_type"] != "story")
+    state = await two.ask(OWNER, "POST", account_id=odd, post_type="story")
+    [story] = [check for check in state["checks"] if check["post_type"] == "story"]
+    assert state["left"] == 2 and story["may_start"] and "when you start it here" in story["alone"]
+
+
+async def test_a_manager_sees_when_the_weekly_run_comes_and_whether_a_message_does(two):
+    two.time = MONDAY - timedelta(days=1)
+    two.db.set_setting("checkup", "weekly")
+    two.checkup.plan()
+    assert (await two.ask(SECOND))["next_run"] == clock.iso(MONDAY)
+    assert (await two.ask(SECOND))["silent"] == [2] and (await two.ask(OWNER))["silent"] == [1, 2]
+    notify(two, 2)
+    assert (await two.ask(SECOND))["silent"] == [] and (await two.ask(OWNER))["silent"] == [1]
+    notify(two, 2, "never")
+    assert (await two.ask(SECOND))["silent"] == [2]
+
+
+@pytest.fixture
+def told(two, monkeypatch):
+    """What was sent after the weekly run: address -> text."""
+    texts = {}
+
+    async def send(address, text):
+        assert address not in texts
+        texts[address] = text
+
+    monkeypatch.setattr(checkup, "send_notification", send)
+    two.told = texts
+    return two
+
+
+async def test_every_project_gets_its_own_message(told):
+    third = told.db.insert("brands", name="Third", created_at="now")
+    told.db.update("accounts", told.account(), brand_id=third, label="Loud")
+    told.db.insert("brands", name="Empty", created_at="now")
+    notify(told, 1, "problems", "https://one.example")
+    notify(told, 2, "all", "https://two.example", "de")
+    notify(told, 3, "never", "https://three.example")
+    notify(told, 4, "all", "https://four.example")  # nothing was checked there
+
+    async def behave(job):
+        if job.account["id"] != told.second and job.post_type == "post":
+            raise PageChanged("could not find “next”")
+        job.commit()
+
+    told.behave = behave
+    told.checkup.start(weekly=True)
+    await told.finish()
+    assert told.told == {
+        "https://one.example": "Brand: The weekly check found one problem.\nMy fake (Fake), Post: could not find “next”",
+        "https://two.example": "Second: Der wöchentliche Sammeltest hat keine Probleme gefunden.",
+    }
+    told.told.clear()
+    told.behave = told.rehearse
+    told.checkup.start(weekly=True)
+    await told.finish()
+    assert set(told.told) == {"https://two.example"}
+
+
+async def test_a_manager_does_not_disturb_the_message_of_another_project(told):
+    notify(told, 1, "all", "https://one.example")
+    notify(told, 2, "all", "https://two.example")
+    told.checkup.start(weekly=True)
+    async with at_work(told):
+        await told.ask(SECOND, "DELETE")
+        await told.ask(SECOND, "POST")  # by hand, so they see the result themselves
+    assert len(told.jobs) == 4 and set(told.told) == {"https://one.example"}
+
+
+@pytest.mark.parametrize(("person", "left"), [(FIRST, {"https://two.example"}), (SECOND, {"https://one.example"}), (OWNER, set())])
+async def test_no_message_for_whoever_stops_the_weekly_run(told, person, left):
+    """Also when some of their results are there already, those of the other project are still told."""
+    notify(told, 1, "all", "https://one.example")
+    notify(told, 2, "all", "https://two.example")
+
+    async def behave(job):
+        if len(told.jobs) == 4:
+            told.checkup.stop(set(person.roles) or None)
+        job.commit()
+
+    told.behave = behave
+    told.checkup.start(weekly=True)
+    await told.finish()
+    assert len(told.jobs) == 4 and set(told.told) == left
+
+
+async def test_a_check_that_was_started_just_before_the_weekly_run(told):
+    notify(told, 2, "all", "https://two.example")
+    await told.ask(SECOND, "POST")
+    told.checkup.start(weekly=True)
+    assert len(told.checkup._queue) == 4
+    await told.finish()
+    assert len(told.jobs) == 4 and set(told.told) == {"https://two.example"}
 
 
 # ---------------------------------------------------------------- a real driver on a copy of the website

@@ -214,7 +214,6 @@ class People:
         row = next((user for user in users if user["name"].casefold() == name.strip().casefold()), None) if name.strip() or len(users) != 1 else users[0]
         if not check_password(password, row["password"] if row else self._decoy) or row is None:
             return None
-        self.db.update("users", row["id"], seen_at=clock.iso(clock.now()))
         return row["id"]
 
     def knows(self, user_id: int, password: str) -> bool:
