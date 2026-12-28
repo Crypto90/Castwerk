@@ -138,6 +138,8 @@ With both, a start in OBS counts once Twitch shows it too, so a test in OBS stay
 A project has its own accounts, posts, posting times, files, stream and notifications: one for your channel, one for the club, one for a friend.
 Under **Settings, People**, invite somebody and choose for every project what they may do. They get a link and choose a password of their own.
 
+![Inviting somebody](docs/images/people.png)
+
 | | writes and plans posts | connects accounts, opens their windows, finishes posts | everything else |
 |---|---|---|---|
 | **Editor** of a project | yes | no | no |
