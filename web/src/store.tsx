@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { get, signedOut } from './api'
 import { settle } from './installation'
 import { resume } from './uploads'
-import type { Account, Brand, Media, Platform, Post, Settings, State } from './types'
+import type { Account, Brand, Me, Media, Platform, Post, Role, Settings, State } from './types'
 
 type Data = {
   platforms: Platform[]
@@ -28,6 +28,9 @@ type Store = Data & {
   account: (id: number) => Account | undefined
   brand: (id: number) => Brand | undefined
   file: (id: number) => Media | undefined
+  me: Me
+  /** Whether this person has at least this role in a project. The server decides, this only hides what it would refuse. */
+  may: (brand: number | null | undefined, role?: Role) => boolean
   loadOlder: () => Promise<void>
   /** Make sure that file() knows these, however old they are. The files of all posts are known already. */
   want: (files: number[]) => void
@@ -40,6 +43,7 @@ const PATHS: Record<Kind, string> = {
 }
 const RELOADS: Record<string, Kind[]> = {
   brands: ['brands'], accounts: ['accounts'], posts: ['posts'], target: ['posts', 'accounts'], media: ['media'], settings: ['settings', 'state'],
+  people: ['state', 'brands', 'accounts', 'posts', 'media'], // somebody may have joined a project, or left it
 }
 const PAGE = 500
 
@@ -181,8 +185,10 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
     const accounts = new Map(all.accounts.map((a) => [a.id, a]))
     const brands = new Map(all.brands.map((b) => [b.id, b]))
     const media = new Map([...extra, ...all.media].map((m) => [m.id, m]))
+    const me = all.state.me!
     return {
-      ...all, reload, say, act, onEvent, toasts, offline, loadOlder, want,
+      ...all, me,
+      may: (brand: number | null | undefined, role: Role = 'editor') => me.owner || (role === 'manager' ? ['manager'] : ['manager', 'editor']).includes(me.projects[String(brand)]), reload, say, act, onEvent, toasts, offline, loadOlder, want,
       platform: (key: string) => platforms.get(key),
       account: (id: number) => accounts.get(id),
       brand: (id: number) => brands.get(id),

@@ -614,7 +614,8 @@ def _calm(database: Path, installation: str, made_at: str | None) -> None:
                 hint = "It may be online already. Look at the account before you publish it again."
             db.update("targets", row["id"], status=state, error=error, hint=hint, finished_at=now)
             db.insert("log", target_id=row["id"], at=now, level="warning", message=error)
-        live.restored(db, now)
+        for brand in db.all("SELECT id FROM brands"):
+            live.restored(db.of(brand["id"]), now)
         db.set_setting("restored", {"made_at": made_at, "missed": len(rows)})  # shown until the pause ends for the first time
 
 

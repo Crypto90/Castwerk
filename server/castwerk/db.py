@@ -149,6 +149,59 @@ SCHEMA = [
     -- 'live': this key can only say that the stream has started. Anybody who opens the script in OBS can read it.
     ALTER TABLE api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT '';
     """,
+    """
+    -- Who may sign in, and what for, see people.py. Without a password somebody is invited, but has not chosen one yet.
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password TEXT NOT NULL DEFAULT '',
+        owner INTEGER NOT NULL DEFAULT 0,
+        language TEXT NOT NULL DEFAULT '',
+        invite_hash TEXT NOT NULL DEFAULT '',
+        invite_expires TEXT NOT NULL DEFAULT '',
+        seen_at TEXT,
+        created_at TEXT NOT NULL);
+    CREATE TABLE members (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('manager', 'editor')),
+        PRIMARY KEY (user_id, brand_id));
+    -- What belongs to one project: where its messages go, and everything about its stream
+    CREATE TABLE brand_settings (
+        brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (brand_id, key));
+    ALTER TABLE sessions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    ALTER TABLE posts ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    -- Without a brand: a file whose project is gone, and a key from before there were projects. Both belong to the owner.
+    ALTER TABLE media ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL;
+    ALTER TABLE api_keys ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE CASCADE;
+    ALTER TABLE api_keys ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    -- Whether the accounts of this project may use the phone from the settings, although others work in it. See phone.py
+    ALTER TABLE brands ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
+
+    INSERT INTO users(name, password, owner, language, created_at)
+        SELECT 'Owner', json_extract(value, '$'), 1,
+            COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='language'), ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        FROM settings WHERE key='password' AND json_type(value)='text';
+    UPDATE sessions SET user_id=(SELECT MIN(id) FROM users);
+    UPDATE api_keys SET user_id=(SELECT MIN(id) FROM users);
+    INSERT INTO brand_settings(brand_id, key, value)
+        SELECT b.id, s.key, s.value FROM brands b JOIN settings s
+        ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory');
+    -- The connection to Twitch renews itself with a token that works only once, so it can only move to one project
+    INSERT INTO brand_settings(brand_id, key, value)
+        SELECT COALESCE((SELECT brand_id FROM posts WHERE status='live' ORDER BY id LIMIT 1), (SELECT MIN(id) FROM brands)), key, value
+        FROM settings WHERE key='twitch' AND EXISTS (SELECT 1 FROM brands);
+    DELETE FROM settings WHERE key IN (
+        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'twitch');
+    -- A file belongs to the project that used it first. Others that use it can see it all the same.
+    UPDATE media SET brand_id=COALESCE(
+        (SELECT p.brand_id FROM posts p WHERE EXISTS (SELECT 1 FROM json_each(p.media) WHERE json_each.value=media.id)
+            OR EXISTS (SELECT 1 FROM targets t, json_each(t.options, '$.media') m WHERE t.post_id=p.id AND m.value=media.id) ORDER BY p.id LIMIT 1),
+        (SELECT MIN(id) FROM brands));
+    """,
 ]
 
 JSON_FIELDS = {"options", "media"}
@@ -243,6 +296,28 @@ class Database:
             json.dumps(value, ensure_ascii=False),
         )
 
+    def of(self, brand_id: int) -> BrandSettings:
+        return BrandSettings(self, brand_id)
+
     def close(self) -> None:
         with self._lock:
             self._con.close()
+
+
+class BrandSettings:
+    """The settings of one project, with the same two methods as those of the whole installation."""
+
+    def __init__(self, db: Database, brand_id: int) -> None:
+        self.db, self.brand_id = db, brand_id
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        row = self.db.one("SELECT value FROM brand_settings WHERE brand_id=? AND key=?", self.brand_id, key)
+        return default if row is None else json.loads(row["value"])
+
+    def set_setting(self, key: str, value: Any) -> None:
+        """Does nothing for a project that was deleted a moment ago."""
+        self.db.run(
+            "INSERT INTO brand_settings(brand_id, key, value) SELECT id, ?, ? FROM brands WHERE id=?"
+            " ON CONFLICT(brand_id, key) DO UPDATE SET value=excluded.value",
+            key, json.dumps(value, ensure_ascii=False), self.brand_id,
+        )

@@ -124,6 +124,10 @@ SHARE = "com.example.app:id/share"
 def play(phone, make_job, samples, monkeypatch):
     """Run the recipe with a given screen. Returns the job; ``screen.clicked`` holds what was pressed."""
 
+    if not phone.db.one("SELECT id FROM accounts WHERE id=1"):  # the one of the job
+        brand = phone.db.insert("brands", name="Mine", created_at="now")
+        phone.db.insert("accounts", brand_id=brand, platform="tiktok", label="T", created_at="now")
+
     async def run(screen: Screen, app: dict = APP, file: str = "tall.jpg", mode: str = "auto"):
         monkeypatch.setattr(phone, "_device", lambda: screen)
         job = make_job("tiktok", "story", files=[samples / file], phone=phone, mode=mode)

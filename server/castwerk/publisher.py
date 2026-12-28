@@ -13,9 +13,11 @@ Life of a target:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import random
+import socket
 import sqlite3
 import time
 import traceback
@@ -24,6 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -57,14 +60,15 @@ KEEP_FREE = 10  # minutes before a post in which nothing else may start to use i
 SETTINGS = {
     "grace_minutes": 90,  # how late a post may still go out after the server was off
     "timezone": "Europe/Berlin",
-    "notify_url": "",
-    "notify_on": "problems",  # problems | all | never
     "cache_gb": 5,
     "pause": False,
-    "language": "",  # empty: that of the browser
     "checkup": "never",  # never | weekly
     "checkup_day": 0,  # 0 = Monday
     "checkup_time": "10:00",
+}
+BRAND_SETTINGS = {  # each project has its own
+    "notify_url": "",
+    "notify_on": "problems",  # problems | all | never
 }
 YOUR_TURN = "It is time: let Castwerk fill it in, check it, then press the button."
 ENDS = {  # what the log says at the end when there is no error
@@ -302,7 +306,7 @@ class Publisher:
                 "posts", brand_id=post["brand_id"], title=post["title"], text=post["text"], link=post["link"],
                 media=post["media"], status="scheduled", scheduled_at=clock.iso(due), timezone=post["timezone"],
                 repeat=post["repeat"], repeat_day=anchor, repeat_time=time_of_day, repeat_until=post["repeat_until"],
-                created_at=stamp, updated_at=stamp,
+                created_by=post["created_by"], created_at=stamp, updated_at=stamp,
             )
             for target in targets:
                 self.db.insert(
@@ -597,30 +601,37 @@ class Publisher:
 
     # ------------------------------------------------------------ notifications
 
-    def tell(self, text: str) -> None:
-        """Something that is not about one post."""
-        if self.setting("notify_url") and self.setting("notify_on") != "never":
-            task = asyncio.get_running_loop().create_task(send_notification(self.setting("notify_url"), tr(text, self.language())))
-            self._notices.add(task)
-            task.add_done_callback(self._notices.discard)
+    def brand_setting(self, brand_id: int, key: str):
+        return self.db.of(brand_id).setting(key, BRAND_SETTINGS[key])
 
-    def language(self) -> str:
-        """For everything that nobody has asked for right now."""
-        return self.setting("language") or self.db.setting("seen_language", "en")
+    def tell(self, brand_id: int, text: str) -> None:
+        """Something about a project that is not about one post."""
+        if self.brand_setting(brand_id, "notify_url") and self.brand_setting(brand_id, "notify_on") != "never":
+            self._send(brand_id, text)
+
+    def _send(self, brand_id: int, text: str) -> None:
+        address = self.brand_setting(brand_id, "notify_url")
+        task = asyncio.get_running_loop().create_task(send_notification(address, tr(text, self.language(brand_id))))
+        self._notices.add(task)
+        task.add_done_callback(self._notices.discard)
+
+    def language(self, brand_id: int) -> str:
+        """For everything that nobody has asked for right now: that of whoever has entered the address, or of the owner."""
+        owner = self.db.one("SELECT language FROM users WHERE owner=1 ORDER BY id LIMIT 1")
+        return self.db.of(brand_id).setting("notify_language") or (owner["language"] if owner else "") or self.db.setting("seen_language", "en")
 
     def _notify_soon(self, target_id: int, status: str, url: str, error: str) -> None:
-        wanted = self.setting("notify_on")
-        address = self.setting("notify_url")
-        if not address or wanted == "never" or (wanted == "problems" and status == "done"):
-            return
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             return
         row = self.db.one(
-            "SELECT p.title, p.text, a.label, a.platform FROM targets t JOIN posts p ON p.id=t.post_id"
+            "SELECT p.brand_id, p.title, p.text, a.label, a.platform FROM targets t JOIN posts p ON p.id=t.post_id"
             " JOIN accounts a ON a.id=t.account_id WHERE t.id=?", target_id,
         )
+        wanted = self.brand_setting(row["brand_id"], "notify_on")
+        if not self.brand_setting(row["brand_id"], "notify_url") or wanted == "never" or (wanted == "problems" and status == "done"):
+            return
         name = ((row["title"] or row["text"]).strip() or "Post").splitlines()[0][:80]
         words = {
             "done": "is online", "waiting": "waits for you: Castwerk fills it in, you press the button", "failed": "failed",
@@ -628,9 +639,16 @@ class Publisher:
         }
         text = f"{name} → {row['label']} ({row['platform']}) {words.get(status, status)}"
         text += f"\n{error}" if error else f"\n{url}" if url else ""
-        task = loop.create_task(send_notification(address, tr(text, self.language())))
-        self._notices.add(task)
-        task.add_done_callback(self._notices.discard)
+        self._send(row["brand_id"], text)
+
+
+def public_address(address: str) -> bool:
+    """Whether an address is on the internet. Whoever is not the owner must not send anything into their network."""
+    try:
+        found = socket.getaddrinfo(urlsplit(address).hostname or "", None)
+    except (OSError, ValueError):
+        return False
+    return bool(found) and all(ipaddress.ip_address(entry[4][0].split("%")[0]).is_global for entry in found)
 
 
 def _loads(value: str | dict | None) -> dict:

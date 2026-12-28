@@ -768,7 +768,7 @@ def test_an_older_database_is_updated(config, monkeypatch):
     old.close()
     monkeypatch.undo()
     new = Database(config.db_path)
-    assert new.setting("password") == "kept" and new.all("SELECT resume FROM targets") == []
+    assert new.one("SELECT password FROM users")["password"] == "kept" and new.all("SELECT resume FROM targets") == []
     new.run("PRAGMA user_version=99")
     new.close()
     with pytest.raises(RuntimeError, match="newer"):
@@ -794,8 +794,8 @@ def mailbox(monkeypatch):
 
 @pytest.mark.parametrize(("wanted", "expected"), [("problems", ["failed"]), ("all", ["done", "failed"]), ("never", [])])
 async def test_who_gets_a_message(station, mailbox, wanted, expected):
-    station.db.set_setting("notify_url", "https://ntfy.example/topic")
-    station.db.set_setting("notify_on", wanted)
+    station.db.of(1).set_setting("notify_url", "https://ntfy.example/topic")
+    station.db.of(1).set_setting("notify_on", wanted)
     station.post(station.account(), title="Good news")
     await station.tick()
     station.behave = fail(Rejected("too long"))
@@ -810,7 +810,7 @@ async def test_who_gets_a_message(station, mailbox, wanted, expected):
 
 @pytest.mark.parametrize("text", ["", " \n ", "\u2028"])
 async def test_a_post_without_words_can_be_announced(station, mailbox, text):
-    station.db.set_setting("notify_url", "https://discord.com/api/webhooks/1/x")
+    station.db.of(1).set_setting("notify_url", "https://discord.com/api/webhooks/1/x")
     target = station.post(station.account(options={"mode": "assist"}), text=text)
     await station.tick()
     await station.publisher.stop()
@@ -1080,7 +1080,7 @@ async def on_air(station, *accounts, on_live="always") -> tuple[Watcher, int]:
     """A post that waits for the stream, and a watcher that hears of it."""
     target = station.post(*accounts, status="draft")
     station.db.update("posts", station.target(target)["post_id"], status="live", on_live=on_live, scheduled_at=None)
-    return Watcher(station.db, Bus(), station.vault, station.publisher), target
+    return Watcher(station.db, Bus(), station.vault, station.publisher, 1), target
 
 
 async def start(station, watcher) -> None:

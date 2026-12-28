@@ -4,6 +4,7 @@
 !server/requirements.txt
 !server/pyproject.toml
 !server/castwerk
+!deploy/chromium-policy.json
 !web/package.json
 !web/package-lock.json
 !web/index.html

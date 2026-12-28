@@ -8,6 +8,9 @@ There are two ways to learn about the start, and both may be used together:
 A post must never go out twice for one evening, and never for a stream that is not there. So everything that counts is
 written down in the same transaction that queues the posts. A stream that breaks off and comes back is still the same
 one, an old stream is no news, and every start that waits has an end: it goes out, or it is dropped with a note.
+
+Every project has a stream of its own: its connection to Twitch, its script for OBS, its settings and its posts. So there is
+one Watcher for each project, and Watchers looks after them.
 """
 
 from __future__ import annotations
@@ -22,15 +25,17 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import clock
 from .compose import check_target
-from .db import Database
+from .db import BrandSettings, Database
 from .events import Bus
 from .keys import ApiKeys
 from .language import tr
+from .people import EDITOR, MANAGER, Access
+from .people import current as current_person
 from .vault import Vault
 
 LOG = logging.getLogger("castwerk")
@@ -123,8 +128,8 @@ def left_open(post: dict, options: dict, has_title: bool) -> list[str]:
 class Twitch:
     """The connection to the official interface. All of it is free."""
 
-    def __init__(self, db: Database, vault: Vault) -> None:
-        self.db, self.vault = db, vault
+    def __init__(self, store: BrandSettings, vault: Vault) -> None:
+        self.store, self.vault = store, vault
         self._lock = asyncio.Lock()
         self._checked, self._failed = 0.0, 0
         self.error = ""
@@ -134,12 +139,12 @@ class Twitch:
     @property
     def account(self) -> dict:
         try:
-            return self.vault.open(self.db.setting("twitch", ""))
+            return self.vault.open(self.store.setting("twitch", ""))
         except ValueError:  # the key of this installation has changed
             return {}
 
     def _store(self, account: dict) -> None:
-        self.db.set_setting("twitch", self.vault.seal(account))
+        self.store.set_setting("twitch", self.vault.seal(account))
 
     def _keep(self, account: dict) -> None:
         """Store a renewed connection, unless the user has disconnected it meanwhile."""
@@ -257,10 +262,12 @@ def _headers(account: dict) -> dict:
 
 
 class Watcher:
-    def __init__(self, db: Database, bus: Bus, vault: Vault, publisher) -> None:
-        self.db, self.bus, self.publisher = db, bus, publisher
-        self.keys = ApiKeys(db)
-        self.twitch = Twitch(db, vault)
+    """The stream of one project."""
+
+    def __init__(self, db: Database, bus: Bus, vault: Vault, publisher, brand_id: int) -> None:
+        self.db, self.bus, self.publisher, self.brand_id = db, bus, publisher, brand_id
+        self.store = db.of(brand_id)
+        self.twitch = Twitch(self.store, vault)
         self.code: dict = {}  # shown to the user while they connect Twitch
         self._connecting: asyncio.Task | None = None
         self._wake = asyncio.Event()
@@ -278,14 +285,14 @@ class Watcher:
         restored: when all of this came out of a backup."""
         return {
             "restored": "", "fired": "", "ids": [], "seen": "", "shown": "", "obs": {"started": "", "stopped": "", "dealt": False},
-            "waiting": None, "info": {}, "note": "", **self.db.setting("live_memory", {}),
+            "waiting": None, "info": {}, "note": "", **self.store.setting("live_memory", {}),
         }
 
     def _remember(self, **change: Any) -> None:
-        self.db.set_setting("live_memory", {**self.memory, **change})
+        self.store.set_setting("live_memory", {**self.memory, **change})
 
     def setting(self, key: str) -> Any:
-        return self.db.setting(f"live_{key}", DEFAULTS[key])
+        return self.store.setting(f"live_{key}", DEFAULTS[key])
 
     def _needs_twitch(self) -> bool:
         """Does a start in OBS only count once Twitch shows it too? That keeps tests and streams to other places apart."""
@@ -346,7 +353,7 @@ class Watcher:
     def _trouble(self, error: TwitchError) -> None:
         if isinstance(error, Disconnected) and not self._told:
             self._told = True
-            self.publisher.tell(f"Castwerk cannot see your stream any more: {error}")
+            self.publisher.tell(self.brand_id, f"Castwerk cannot see your stream any more: {error}")
         self.twitch.error = str(error)
 
     # ------------------------------------------------------------ a start
@@ -376,8 +383,11 @@ class Watcher:
     def _drop(self, note: str) -> None:
         self._remember(waiting=None, note=note)
         LOG.info("a start of the stream was dropped: %s", note)
-        if note == MISSED and self.db.one("SELECT id FROM posts WHERE status='live'"):
-            self.publisher.tell(note)
+        if note == MISSED and self._waiting_posts():
+            self.publisher.tell(self.brand_id, note)
+
+    def _waiting_posts(self) -> list[dict]:
+        return self.db.all("SELECT * FROM posts WHERE status='live' AND brand_id=? ORDER BY id", self.brand_id)
 
     def _found(self, stream: dict | None) -> None:
         """What Twitch says right now."""
@@ -477,7 +487,9 @@ class Watcher:
             return
         if answered or obs["stopped"] >= memory["seen"]:  # somebody has said so, and it is not only that Twitch cannot be asked
             last = clock.iso(clock.parse(memory["seen"]) + BREAK)
-            self.db.run("UPDATE posts SET valid_until=? WHERE valid_until > ? AND scheduled_at <= ?", last, last, memory["seen"])
+            self.db.run(
+                "UPDATE posts SET valid_until=? WHERE brand_id=? AND valid_until > ? AND scheduled_at <= ?", last, self.brand_id, last, memory["seen"],
+            )
 
     def fire(self, info: dict, chosen: list[int] | None = None) -> int:
         """Queue the posts that wait for the stream. Returns how many. ``chosen``: the user sends these by hand."""
@@ -487,7 +499,7 @@ class Watcher:
             info = {"channel": login, "link": f"https://www.twitch.tv/{login}", **{key: value for key, value in info.items() if value}}
         with self.db.transaction():
             memory = self.memory
-            posts = self.db.all("SELECT * FROM posts WHERE status='live' ORDER BY id")
+            posts = self._waiting_posts()
             recent = JUST if by_hand else timedelta(hours=self.setting("again"))
             wanted = [post for post in posts if (not by_hand or post["id"] in chosen) and not self._within(post["live_at"], recent)]
             for post in wanted:
@@ -529,7 +541,7 @@ class Watcher:
         else:
             self.db.update("posts", post["id"], live_at=now)
             copy = self.db.insert(
-                "posts", brand_id=post["brand_id"], media=post["media"], timezone=post["timezone"], created_at=now, **values,
+                "posts", brand_id=post["brand_id"], media=post["media"], timezone=post["timezone"], created_by=post["created_by"], created_at=now, **values,
             )
         for target in targets:
             options = self._fitting(post, target, info)
@@ -587,22 +599,50 @@ class Watcher:
     def public(self) -> dict:
         memory, account = self.memory, self.twitch.account
         shown = self._within(memory["shown"], FRESH)
-        scripts = self.db.all("SELECT used_at FROM api_keys WHERE scope='live'")
+        scripts = self.db.all("SELECT used_at FROM api_keys WHERE scope='live' AND (brand_id=? OR brand_id IS NULL)", self.brand_id)
         return {
             "twitch": {"connected": bool(account), "login": account.get("login", ""), "error": tr(self.twitch.error), "ready": bool(CLIENT_ID), **_code(self.code)},
             "scripts": len(scripts), "heard": bool(memory["obs"]["started"]) or any(key["used_at"] for key in scripts),
             "live": shown or self._obs_runs(memory["obs"]) and not self._needs_twitch(), "waiting": bool(memory["waiting"]),
             "note": tr(memory["note"]), "title": memory["info"].get("title", "") if shown else "", "fired": memory["fired"],
             "delay": self.setting("delay"), "again": self.setting("again"), "confirm": self.setting("confirm"),
-            "posts": self.db.one("SELECT COUNT(*) AS n FROM posts WHERE status='live'")["n"], "sample": {key: tr(text) for key, text in SAMPLE.items()},
+            "posts": len(self._waiting_posts()), "sample": {key: tr(text) for key, text in SAMPLE.items()},
         }
 
 
-def restored(db: Database, at: str) -> None:
+class Watchers:
+    """One for each project, also for those that are added while Castwerk runs."""
+
+    def __init__(self, db: Database, bus: Bus, vault: Vault, publisher) -> None:
+        self.db, self.bus, self.vault, self.publisher = db, bus, vault, publisher
+        self.keys = ApiKeys(db)
+        self._all: dict[int, Watcher] = {}
+        self._running: dict[int, asyncio.Task] = {}
+
+    def of(self, brand_id: int) -> Watcher:
+        return self._all.setdefault(brand_id, Watcher(self.db, self.bus, self.vault, self.publisher, brand_id))
+
+    async def run(self) -> None:
+        try:
+            while True:
+                there = {row["id"] for row in self.db.all("SELECT id FROM brands")}
+                for brand_id in there - self._running.keys():
+                    self._running[brand_id] = asyncio.create_task(self.of(brand_id).run())
+                for brand_id in self._running.keys() - there:
+                    self._running.pop(brand_id).cancel()
+                    self._all.pop(brand_id).cancel()
+                await asyncio.sleep(5)
+        finally:
+            for task in self._running.values():
+                task.cancel()
+            await asyncio.gather(*self._running.values(), return_exceptions=True)
+
+
+def restored(store: BrandSettings, at: str) -> None:
     """The memory of an installation that was restored. Another one may have announced the stream that is running now, and what
     OBS said last is not true any more. A stream that starts from now on is news as usual."""
-    memory = {key: value for key, value in db.setting("live_memory", {}).items() if key not in ("obs", "waiting")}
-    db.set_setting("live_memory", {**memory, "restored": at})
+    memory = {key: value for key, value in store.setting("live_memory", {}).items() if key not in ("obs", "waiting")}
+    store.set_setting("live_memory", {**memory, "restored": at})
 
 
 def _code(code: dict) -> dict:
@@ -650,56 +690,83 @@ class ScriptBody(BaseModel):
     address: Annotated[str, Field(max_length=200, pattern=r"^https?://[A-Za-z0-9.:\[\]-]+$")]
 
 
-def routes(watcher: Watcher) -> APIRouter:
+def routes(watchers: Watchers, access: Access) -> APIRouter:
+    """``brand`` says which project it is about. Without it, it is the first one of whoever asks."""
     router = APIRouter()
 
-    async def ask(job: Callable) -> dict:
+    def of(brand: int | None, role: str = EDITOR) -> Watcher:
+        return watchers.of(access.default_brand(brand, role))
+
+    def shown(watcher: Watcher) -> dict:
+        """Whoever has the code of a connection that is being made could finish it with another channel."""
+        found = watcher.public()
+        if not current_person.get().may(watcher.brand_id, MANAGER):
+            found["twitch"] |= {"code": "", "url": "", "code_error": ""}
+        return {"brand_id": watcher.brand_id, **found}
+
+    async def ask(watcher: Watcher, job: Callable) -> dict:
         try:
             await job()
         except TwitchError as error:
             raise HTTPException(502, str(error)) from error
         watcher.bus.send("live")
-        return watcher.public()
+        return shown(watcher)
 
     @router.get("/api/live")
-    async def state():
-        return watcher.public()
+    async def state(brand: int | None = None):
+        return shown(of(brand))
 
     @router.post("/api/live")
-    async def report(body: LiveBody, request: Request):
-        """For OBS, a Stream Deck or a script of your own."""
-        if body.state == "stopped":
-            watcher.stopped(body.at)
-            return {"new": False}
+    async def report(body: LiveBody, brand: int | None = None):
+        """For OBS, a Stream Deck or a script of your own. A key from before there were projects speaks for all of them."""
+        person = current_person.get()
+        everywhere = brand is None and person.key_id is not None and person.owner
+        about = [watchers.of(row["id"]) for row in watchers.db.all("SELECT id FROM brands")] if everywhere else [of(brand)]
         # Whoever finds the key in the script for OBS must not be able to put words into a post.
-        words = {} if getattr(request.state, "scope", "") == "live" else body.model_dump(include=set(HOLES))
-        return {"new": watcher.announced({key: value for key, value in words.items() if value}, body.at)}
+        words = {} if person.scope == "live" else {key: value for key, value in body.model_dump(include=set(HOLES)).items() if value}
+        news = False
+        for watcher in about:
+            if body.state == "stopped":
+                watcher.stopped(body.at)
+            else:
+                news |= watcher.announced(words, body.at)
+        return {"new": news}
 
     @router.post("/api/live/now")
     async def now(body: NowBody):
         """Send posts that wait for the stream right now, whatever Castwerk knows about it."""
-        return {"posts": await watcher.now(body.posts)}
+        where, brands = access.within("brand_id")
+        waiting = watchers.db.all(f"SELECT id, brand_id FROM posts WHERE status='live' AND {where}", *brands)
+        chosen: dict[int, list[int]] = {}
+        for post in waiting:
+            if post["id"] in body.posts:
+                chosen.setdefault(post["brand_id"], []).append(post["id"])
+        return {"posts": sum([await watchers.of(brand_id).now(posts) for brand_id, posts in chosen.items()])}
 
     @router.put("/api/live")
-    async def settings(body: LiveSettings):
+    async def settings(body: LiveSettings, brand: int | None = None):
+        watcher = of(brand, MANAGER)
         for key, value in body.model_dump(exclude_none=True).items():
-            watcher.db.set_setting(f"live_{key}", value)
-        return watcher.public()
+            watcher.store.set_setting(f"live_{key}", value)
+        return shown(watcher)
 
     @router.post("/api/live/twitch")
-    async def connect(body: TwitchBody):
-        return await ask(lambda: watcher.connect(body.client_id, body.client_secret))
+    async def connect(body: TwitchBody, brand: int | None = None):
+        watcher = of(brand, MANAGER)
+        return await ask(watcher, lambda: watcher.connect(body.client_id, body.client_secret))
 
     @router.delete("/api/live/twitch")
-    async def disconnect():
+    async def disconnect(brand: int | None = None):
+        watcher = of(brand, MANAGER)
         watcher.cancel()
         watcher.twitch.forget()
         watcher.bus.send("live")
-        return watcher.public()
+        return shown(watcher)
 
     @router.post("/api/live/script")
-    async def obs_script(body: ScriptBody):
-        _, key = watcher.keys.create("OBS", scope="live")
+    async def obs_script(body: ScriptBody, brand: int | None = None):
+        watcher = of(brand, MANAGER)
+        _, key = watchers.keys.create("OBS", watcher.brand_id, current_person.get().id, scope="live")
         watcher.bus.send("keys")
         return {"name": SCRIPT.name, "content": script(body.address, key)}
 

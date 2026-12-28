@@ -22,6 +22,7 @@ from castwerk.app import COOKIE, OPEN_PATHS, create_app
 from castwerk.browser import BrowserBusy, Session
 from castwerk.config import Config
 from castwerk.media import MediaRule
+from castwerk.people import People
 from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import (
     Driver,
@@ -109,9 +110,16 @@ async def guest(config, fake):
 
 @pytest.fixture
 async def client(guest):
-    guest.db.set_setting("password", app_module.hash_password(PASSWORD))
-    guest.cookies.set(COOKIE, app_module.Sessions(guest.db).create())
+    guest.cookies.set(COOKIE, sign_in(guest.db))
     return guest
+
+
+def sign_in(db, name: str = "Owner", owner: bool = True, projects: dict | None = None) -> str:
+    """Somebody with an open page. Returns their cookie."""
+    people = People(db)
+    user_id = people.add(name, owner, projects or {})
+    people.set_password(user_id, PASSWORD)
+    return app_module.Sessions(db).create(user_id)
 
 
 async def ok(reply) -> dict | list:
@@ -154,14 +162,15 @@ async def finished(client, post: dict) -> dict:
 
 
 async def test_first_visit(guest):
-    assert await ok(guest.get("/api/state")) == {"setup": True, "signed_in": False, "language": ""}
+    assert await ok(guest.get("/api/state")) == {"setup": True, "signed_in": False, "language": "", "names": False}
     await refused(guest.post("/api/setup", json={"password": "short"}), 422, "at least 10")
     reply = await guest.post("/api/setup", json={"password": PASSWORD})
     cookie = reply.headers["set-cookie"].lower()
     assert reply.status_code == 200 and "httponly" in cookie and "samesite=strict" in cookie and "path=/" in cookie and "secure" not in cookie
     state = await ok(guest.get("/api/state"))
     assert state["signed_in"] and not state["setup"] and state["version"]
-    assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == ["My brand"]
+    assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == ["My project"]
+    assert state["me"] == {"id": 1, "name": "Owner", "owner": True, "projects": {}}
     await refused(guest.post("/api/setup", json={"password": "another password"}), 409)
 
 
@@ -197,7 +206,7 @@ async def test_password_from_the_environment(config, fake):
 
 async def test_login_limit(client, monkeypatch):
     client.cookies.clear()
-    monkeypatch.setattr(app_module, "check_password", lambda given, _stored: given == PASSWORD)  # the real one takes its time on purpose
+    monkeypatch.setattr("castwerk.people.check_password", lambda given, _stored: given == PASSWORD)  # the real one takes its time on purpose
     for _ in range(7):
         await refused(client.post("/api/login", json={"password": "guess"}), 401)
     await ok(client.post("/api/login", json={"password": PASSWORD}))  # a success starts the count again
@@ -244,12 +253,16 @@ async def test_an_old_session_ends(client):
 # ---------------------------------------------------------------- the guard
 
 
+def addresses(app) -> set[tuple[str, str]]:
+    """Every method and path of the API, also those of the parts that have a router of their own."""
+    every = [inner for route in app.routes for inner in (route.original_router.routes if hasattr(route, "original_router") else [route])]
+    return {(method, route.path) for route in every if isinstance(route, APIRoute) and route.path.startswith("/api/") for method in route.methods}
+
+
 def routes(app):
-    """Every method and path of the API, with 1 for each number in it."""
-    for route in app.routes:
-        if isinstance(route, APIRoute) and route.path.startswith("/api/"):
-            for method in route.methods:
-                yield method, re.sub(r"\{mode\}", "assist", re.sub(r"\{\w+_id\}|\{name\}", "1", route.path))
+    """The same with 1 for each number in it."""
+    for method, path in sorted(addresses(app)):
+        yield method, re.sub(r"\{mode\}", "assist", re.sub(r"\{\w+_id\}|\{name\}|\{token\}", "1", path))
 
 
 async def test_nothing_without_a_session(guest):
@@ -354,7 +367,7 @@ async def test_garbage_is_refused(client):
     brand, login = {"name": "B", "color": "#ffffff"}, {"brand_id": 1, "label": "l", "options": {}, "secrets": {"token": "abcdef"}}
     draft = {**body(account, action="draft"), "title": "", "link": "", "media": [], "scheduled_at": None, "timezone": "UTC", "repeat": "", "repeat_until": None}
     valid = [
-        ("PUT", "/api/settings", {"grace_minutes": 5, "timezone": "UTC", "notify_url": "", "notify_on": "all", "cache_gb": 1, "pause": False}),
+        ("PUT", "/api/settings", {"grace_minutes": 5, "timezone": "UTC", "cache_gb": 1, "pause": False}),
         ("POST", "/api/brands", brand),
         ("PUT", "/api/brands/1", brand),
         ("PUT", "/api/brands/1/slots", {"slots": [{"weekday": 1, "time": "10:00"}]}),
@@ -423,11 +436,16 @@ async def test_validation_errors_do_not_repeat_the_input(guest):
 
 
 async def test_settings(client):
-    changed = await ok(client.put("/api/settings", json={"timezone": "America/New_York", "notify_url": "https://ntfy.example/x"}))
+    changed = await ok(client.put("/api/settings", json={"timezone": "America/New_York"}))
     assert changed["timezone"] == "America/New_York" and changed["grace_minutes"] == 90
     await refused(client.put("/api/settings", json={"timezone": "Mars/Base"}), 422, "unknown time zone")
-    await refused(client.put("/api/settings", json={"notify_url": "file:///etc/passwd"}), 422)
     assert await ok(client.get("/api/settings")) == changed
+    address = "/api/brands/1/settings"
+    assert await ok(client.get(address)) == {"notify_url": "", "notify_on": "problems"}
+    assert await ok(client.put(address, json={"notify_url": "https://ntfy.example/x"})) == {"notify_url": "https://ntfy.example/x", "notify_on": "problems"}
+    await refused(client.put(address, json={"notify_url": "file:///etc/passwd"}), 422)
+    second = (await ok(client.post("/api/brands", json={"name": "Second"})))["id"]
+    assert (await ok(client.get(f"/api/brands/{second}/settings")))["notify_url"] == ""  # every project has its own
 
 
 async def test_brands(client):
@@ -435,7 +453,7 @@ async def test_brands(client):
     assert second["name"] == "Second"
     account = await add_account(client, brand_id=second["id"])
     planned = await ok(client.post("/api/posts", json={**body(account, action="schedule", scheduled_at=at(days=1)), "brand_id": second["id"]}))
-    await refused(client.delete(f"/api/brands/{second['id']}"), 409, "accounts of this brand")
+    await refused(client.delete(f"/api/brands/{second['id']}"), 409, "accounts of this project")
     await ok(client.patch(f"/api/accounts/{account}", json={"brand_id": 1}))
     await refused(client.delete(f"/api/brands/{second['id']}"), 409, "planned posts")
     await ok(client.delete(f"/api/posts/{planned['id']}"))
@@ -690,6 +708,9 @@ async def test_media_in_use_stays(client, samples):
 async def test_screenshots(client, config):
     name = "0123456789abcdef01234567.jpg"
     (config.shots_dir / name).write_bytes(b"picture")
+    await refused(client.get(f"/api/shots/{name}"), 404, "")  # it belongs to nothing
+    account = await add_account(client)
+    client.db.insert("checks", account_id=account, post_type="post", status="passed", shot=name)
     assert (await client.get(f"/api/shots/{name}")).content == b"picture"
     async with listening(client.app) as port:
         for path in ("..%2fcastwerk.db", "%2e%2e%2fsecret.key", f"..%2fscreenshots%2f{name}", f"{name}%0a", f"{name}%00"):
@@ -1108,7 +1129,7 @@ async def test_health(guest):
 async def test_a_website_cannot_choose_the_first_password(guest, host, status):
     """A website may let its own name point to 127.0.0.1, and would then look like Castwerk to the browser."""
     reply = await guest.post("/api/setup", json={"password": PASSWORD}, headers={"Host": host})
-    assert reply.status_code == status and (guest.db.setting("password") is not None) == (status == 200)
+    assert reply.status_code == status and (guest.db.one("SELECT id FROM users") is not None) == (status == 200)
 
 
 @pytest.mark.parametrize(("sent", "kept"), [("America/New_York", "America/New_York"), ("Nowhere/City", "Europe/Berlin"), ("", "Europe/Berlin")])
@@ -1123,7 +1144,7 @@ async def test_the_first_visitor_brings_the_time_zone(guest, sent, kept):
 async def test_a_stranger_behind_the_proxy_does_not_lock_the_owner_out(config, fake):
     config.secure_cookie = True
     async with running(config) as client:
-        client.db.set_setting("password", app_module.hash_password(PASSWORD))
+        sign_in(client.db)
 
         async def login(password, *addresses):
             return (await client.post("/api/login", json={"password": password}, headers={"X-Forwarded-For": ", ".join(addresses)})).status_code
@@ -1136,7 +1157,7 @@ async def test_a_proxy_that_adds_a_line_of_its_own(config, fake):
     """HAProxy leaves the line of the visitor alone and adds a second one."""
     config.secure_cookie = True
     async with running(config) as client:
-        client.db.set_setting("password", app_module.hash_password(PASSWORD))
+        sign_in(client.db)
         for number in range(9):
             headers = [("X-Castwerk", "1"), ("X-Forwarded-For", f"10.9.8.{number}"), ("X-Forwarded-For", "203.0.113.9")]
             last = (await client.post("/api/login", json={"password": "wrong"}, headers=headers)).status_code
@@ -1167,8 +1188,8 @@ async def test_the_header_means_nothing_without_a_proxy(client):
 
 async def test_a_new_password_from_outside_ends_all_keys(config, fake):
     async with running(config) as client:
-        client.db.set_setting("password", app_module.hash_password(PASSWORD))
-        client.db.insert("api_keys", name="stranger", token_hash="x", ending="x", created_at="now")
+        sign_in(client.db)
+        client.db.insert("api_keys", name="stranger", user_id=1, brand_id=1, token_hash="x", ending="x", created_at="now")
     config.password = PASSWORD
     async with running(config) as client:
         assert client.db.all("SELECT * FROM api_keys")
@@ -1328,7 +1349,7 @@ async def test_a_wrong_address_gets_a_sentence(client, fake):
     post = await ok(client.post("/api/posts", json=body(account, action="schedule", scheduled_at="2030-07-01T18:00")))
     client.db.run("UPDATE targets SET status='failed' WHERE post_id=?", post["id"])
     await refused(client.post(f"/api/targets/{post['targets'][0]['id']}/confirm", json={"posted": True, "url": "not an address"}), 422, "has to start with https://")
-    await refused(client.put("/api/settings", json={"notify_url": "phone"}), 422, "has to start with https://")
+    await refused(client.put("/api/brands/1/settings", json={"notify_url": "phone"}), 422, "has to start with https://")
 
 
 @pytest.mark.parametrize("link", ["twitch.tv/me", "javascript:alert(1)", "https://"])
@@ -1369,7 +1390,8 @@ async def test_answers_in_the_language_of_the_browser(client):
 
 async def test_the_first_brand_has_a_german_name(guest):
     await ok(guest.post("/api/setup", json={"password": PASSWORD}, headers={"X-Castwerk-Language": "de"}))
-    assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == ["Meine Marke"]
+    assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == ["Mein Projekt"]
+    assert (await ok(guest.get("/api/state")))["me"]["name"] == "Admin"
 
 
 async def test_a_post_for_the_next_stream(client):

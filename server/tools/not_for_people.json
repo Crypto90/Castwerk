@@ -4,6 +4,7 @@
  "Code Cache",
  "Empty: {} characters. Enter the number of your server when it allows more.",
  "Empty: {} characters. With X Premium you can enter more, up to 25000.",
+ "My brand",
  "OAuth {}",
  "attachment; filename=\"{}\"",
  "connected to",
@@ -13,6 +14,7 @@
  "ffprobe failed",
  "oops, something went wrong|encountered unexpected problems",
  "private, max-age=86400",
+ "private, no-cache",
  "public, max-age=31536000, immutable",
  "retry: 3000\n\n",
  "scheduled_at {} ?",
@@ -28,6 +30,7 @@
  "view post",
  "{} AND ({} OR id IN (SELECT id FROM posts WHERE {} AND NOT {} {})) {}",
  "{} GB",
+ "{} IN ({})",
  "{} takes no {}descriptions here, they are left out",
  "{}<a href=\"{}\">{}</a>"
 ]

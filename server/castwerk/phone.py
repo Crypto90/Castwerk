@@ -51,7 +51,16 @@ class Phone:
 
     @property
     def address(self) -> str:
-        return self.own_address() or self.db.setting("phone_address", "")
+        return self.own_address() or (self.db.setting("phone_address", "") if self._may_share() else "")
+
+    def _may_share(self) -> bool:
+        """The phone from the settings is the one of the owner. As soon as somebody else works in a project, the owner has to
+        allow it: whoever posts through a phone posts to the account that is signed in there."""
+        shared = (
+            "SELECT b.id FROM accounts a JOIN brands b ON b.id=a.brand_id WHERE a.id=?"
+            " AND (b.phone=1 OR NOT EXISTS (SELECT 1 FROM members m WHERE m.brand_id=b.id))"
+        )
+        return not self.account_id or self.db.one(shared, self.account_id) is not None
 
     def own_address(self) -> str:
         account = self.account_id and self.db.one("SELECT options FROM accounts WHERE id=?", self.account_id)

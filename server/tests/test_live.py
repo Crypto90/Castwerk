@@ -1,3 +1,4 @@
+# ruff: noqa: F811, I001 - fixtures of other files are imported
 """Posts that go out when the stream starts: never twice for one evening, and never for a stream that is long running."""
 
 import asyncio
@@ -7,6 +8,8 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from test_api import client, fake, guest  # noqa: F401
+from test_people import office  # noqa: F401
 
 from castwerk import clock, live
 from castwerk.compose import check_target
@@ -14,7 +17,8 @@ from castwerk.db import Database
 from castwerk.events import Bus
 from castwerk.keys import allowed
 from castwerk.language import current
-from castwerk.live import Watcher, fill, script
+from castwerk.keys import ApiKeys
+from castwerk.live import Watcher, Watchers, fill, script
 from castwerk.vault import Vault
 
 START = datetime(2027, 1, 8, 18, 0, tzinfo=timezone.utc)
@@ -87,12 +91,13 @@ class Desk:
         self.boot()
 
     def boot(self) -> None:
-        self.watcher = Watcher(self.db, Bus(), self.vault, self)
+        self.watcher = Watcher(self.db, Bus(), self.vault, self, 1)
 
     def wake(self) -> None:
         self.woken += 1
 
-    def tell(self, text: str) -> None:
+    def tell(self, brand_id: int, text: str) -> None:
+        assert brand_id == 1
         self.told.append(text)
 
     def arm(self, text: str = "Live: {title} ({game}) {link}", on_live: str = "always", **options) -> int:
@@ -196,7 +201,7 @@ async def test_again_within_a_few_hours_is_no_news(connected, twitch):
     twitch.go("s2", desk.time)
     await desk.pass_time(10)
     assert len(desk.out) == 1
-    desk.watcher.db.set_setting("live_again", 1)
+    desk.watcher.store.set_setting("live_again", 1)
     twitch.live = None
     await desk.pass_time(70)
     twitch.go("s3", desk.time)
@@ -225,7 +230,7 @@ async def test_a_stream_that_runs_for_hours_is_no_news(connected, twitch):
 
 async def test_over_before_anything_went_out(connected, twitch):
     desk = connected
-    desk.watcher.db.set_setting("live_delay", 5)
+    desk.watcher.store.set_setting("live_delay", 5)
     desk.arm()
     twitch.go("s1", desk.time)
     await desk.pass_time(2)
@@ -458,7 +463,7 @@ async def test_twitch_falls_silent_after_the_start(connected, twitch):
 
 async def test_obs_crashes_in_a_test(connected, twitch):
     desk = connected
-    desk.watcher.db.set_setting("live_delay", 10)
+    desk.watcher.store.set_setting("live_delay", 10)
     desk.arm()
     desk.watcher.announced({})
     twitch.go("test", desk.time)
@@ -489,7 +494,7 @@ async def test_a_power_cut_at_noon(connected, twitch):
 
 async def test_a_break_that_twitch_notices_late(connected, twitch):
     desk = connected
-    desk.watcher.db.set_setting("live_again", 1)
+    desk.watcher.store.set_setting("live_again", 1)
     desk.arm()
     twitch.go("s1", desk.time)
     await desk.pass_time(120)
@@ -599,7 +604,7 @@ async def test_what_the_page_shows_with_obs_alone(desk):
 async def test_streams_to_other_places(connected, twitch):
     desk = connected
     desk.arm("Live: {title}")
-    desk.watcher.db.set_setting("live_confirm", False)
+    desk.watcher.store.set_setting("live_confirm", False)
     desk.watcher.announced({})
     await desk.pass_time(3)
     assert [sent["text"] for sent in desk.out] == ["Live:"] and desk.watcher.public()["live"]
@@ -623,7 +628,7 @@ async def test_disconnected_while_a_new_token_is_on_its_way(connected, twitch, m
 
 def restore(desk) -> None:
     """A backup is put in place, see backup.py. The memory in it is the one from now."""
-    live.restored(desk.db, clock.iso(desk.time))
+    live.restored(desk.db.of(1), clock.iso(desk.time))
     desk.boot()
 
 
@@ -749,3 +754,88 @@ def test_the_script_and_its_key():
     assert '"Adresse von Castwerk"' in german and '"Schlüssel"' in german and "Tells Castwerk" not in german.split("local obs")[1]
     assert allowed("POST", "/api/live", "live") and not allowed("POST", "/api/posts", "live") and not allowed("GET", "/api/live", "live")
     assert allowed("POST", "/api/live") and not allowed("PUT", "/api/live") and not allowed("POST", "/api/live/twitch")
+
+
+# ---------------------------------------------------------------- several projects
+
+
+async def test_every_project_has_its_own_stream(connected, twitch):
+    """The stream of a friend in the same installation sends nothing of mine."""
+    desk = connected
+    mine = desk.arm("Mine: {title}")
+    theirs = desk.db.insert("brands", name="A friend", created_at="now")
+    post = desk.db.insert("posts", brand_id=theirs, text="Theirs", status="live", on_live="always", timezone="UTC", created_at="now", updated_at="now")
+    desk.db.insert("targets", post_id=post, account_id=desk.account, post_type="message", options={})
+    friend = Watcher(desk.db, Bus(), desk.vault, desk, theirs)
+    assert not friend.public()["twitch"]["connected"] and friend.public()["posts"] == 1
+    twitch.go("s1", desk.time)
+    await desk.pass_time(5)
+    assert [sent["text"] for sent in desk.out] == ["Mine: Winter special"]
+    friend.store.set_setting("live_delay", 0)
+    friend.announced({})
+    await friend.look()
+    assert [sent["text"] for sent in desk.out] == ["Mine: Winter special", "Theirs"] and mine
+    held = desk.db.insert("posts", brand_id=theirs, status="scheduled", scheduled_at="2027-01-08T18:00:00Z", valid_until="2099-01-01T00:00:00Z", timezone="UTC",
+                          created_at="now", updated_at="now")
+    twitch.live = None
+    await desk.pass_time(40)  # my stream is over, and only my posts stay at home now
+    assert desk.db.one("SELECT valid_until FROM posts WHERE id=?", held)["valid_until"] == "2099-01-01T00:00:00Z"
+
+
+async def test_projects_come_and_go(desk):
+    watchers = Watchers(desk.db, Bus(), desk.vault, desk)
+    first = watchers.of(1)
+    run = asyncio.create_task(watchers.run())
+    await asyncio.sleep(0.05)
+    assert watchers.of(1) is first and set(watchers._running) == {1}
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    assert all(task.done() for task in watchers._running.values())
+
+
+LIVE = {  # who gets an answer, see the table in test_people.py
+    ("GET", "/api/live"): (None, ("owner", "manager", "editor")),
+    ("PUT", "/api/live"): ({"delay": 3}, ("owner", "manager")),
+    ("POST", "/api/live"): ({"state": "stopped"}, ("owner", "manager", "editor")),
+    ("POST", "/api/live/now"): ({"posts": []}, ("owner", "manager", "editor", "stranger", "lonely")),
+    ("POST", "/api/live/twitch"): ({"client_id": "not one"}, ("owner", "manager")),
+    ("DELETE", "/api/live/twitch"): (None, ("owner", "manager")),
+    ("POST", "/api/live/script"): ({"address": "http://localhost:8420"}, ("owner", "manager")),
+}
+
+
+@pytest.mark.parametrize(("method", "path"), LIVE, ids=str)
+async def test_who_may_do_what_with_the_stream(office, method, path):
+    sent, allowed_ones = LIVE[method, path]
+    for who in ("owner", "manager", "editor", "stranger", "lonely", "nobody"):
+        code = (await office.ask(who, method, path, sent, params={"brand": 1})).status_code
+        assert (code not in (401, 403, 404)) == (who in allowed_ones), (who, code)
+
+
+async def test_keys_only_speak_for_their_project(office):
+    """Also the one in a script for OBS. Posts of others cannot be sent by hand either."""
+    db = office.db
+    for brand, account in ((1, office.account_id), (office.second, office.other)):
+        post = db.insert("posts", brand_id=brand, text=f"live {brand}", status="live", on_live="always", timezone="UTC", created_at="now", updated_at="now")
+        db.insert("targets", post_id=post, account_id=account, post_type="post", options={})
+        db.of(brand).set_setting("live_delay", 0)
+    numbers = {row["brand_id"]: row["id"] for row in db.all("SELECT id, brand_id FROM posts WHERE status='live'")}
+    script = (await office.ask("stranger", "POST", "/api/live/script", {"address": "http://localhost:8420"})).json()["content"]
+    key = script.split('"cwk_')[1].split('"')[0]
+
+    async def report(token, **where):
+        return await office.client.post("/api/live", json={"state": "started"}, params=where, headers={"Authorization": f"Bearer cwk_{token}"})
+
+    assert (await report(key)).json() == {"new": True} and (await report(key, brand=1)).status_code == 404
+    assert db.of(1).setting("live_memory") is None and db.of(office.second).setting("live_memory")["obs"]["started"]
+    assert (await office.ask("stranger", "POST", "/api/live/now", {"posts": list(numbers.values())})).json() == {"posts": 1}
+    assert db.one("SELECT live_at FROM posts WHERE id=?", numbers[1])["live_at"] == ""
+    db.insert("api_keys", name="old", token_hash=ApiKeys._hash("cwk_old"), ending="x", scope="live", user_id=1, created_at="now")
+    await report("old")  # one from before there were projects speaks for all of them
+    assert db.of(1).setting("live_memory")["obs"]["started"]
+
+
+async def test_the_code_of_a_connection_is_not_for_everybody(office):
+    office.client.app.state.watchers.of(1).code = {"code": "ABCD", "url": "https://www.twitch.tv/activate", "error": ""}
+    for who, code in (("owner", "ABCD"), ("manager", "ABCD"), ("editor", "")):
+        assert (await office.ask(who, "GET", "/api/live")).json()["twitch"]["code"] == code
