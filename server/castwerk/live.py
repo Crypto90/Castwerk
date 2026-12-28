@@ -76,7 +76,7 @@ class Disconnected(TwitchError):
 
 HOLE = re.compile(r"\{(" + "|".join(HOLES) + r")\}")
 # \0 stands for a hole that stays empty. What was written around it for its sake goes too, in this order.
-BETWEEN = r"[ \t]{0,20}[,/|·•–—-]{1,20}[ \t]{0,20}"  # with an end, or a text of many spaces would take minutes
+BETWEEN = r"[ \t]{0,20}[,/|·•–—-]{1,40}[ \t]{0,20}"  # with an end, or a text of many spaces would take minutes
 TIDY = [(re.compile(pattern), new) for pattern, new in (
     (r"#\0", "\0"),
     (rf"\0(?:{BETWEEN}|[ \t]+)(?=\0)", ""),  # “{title} – {game}”
@@ -782,7 +782,7 @@ def routes(watchers: Watchers, access: Access) -> APIRouter:
             targets = watchers.db.all("SELECT id FROM targets WHERE post_id=?", post["id"]) if post["id"] in body.posts else []
             if targets and all(access.sees_target(target["id"]) for target in targets):  # an account may have moved to another project
                 chosen.setdefault(post["brand_id"], []).append(post["id"])
-                watchers.db.update("posts", post["id"], released_by=current_person.get().releases)
+                watchers.publisher.stand_behind(post["id"], current_person.get(), [target["id"] for target in targets])
         return {"posts": sum([await watchers.of(brand_id).now(posts) for brand_id, posts in chosen.items()])}
 
     @router.put("/api/live")

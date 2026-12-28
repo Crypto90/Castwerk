@@ -60,7 +60,7 @@ async def house(config, interface):
     def note(reply) -> None:
         asked = f"{reply.request.method} {reply.url.split('/api')[-1]} {reply.status}"
         # What was on its way while somebody signed out, lost the role or the project is refused, and nobody sees it.
-        if reply.status >= 400 and not re.fullmatch(r"GET (.* 401|/checkup 403|/live\?brand=\d+ 40[34])", asked):
+        if reply.status >= 400 and not re.fullmatch(r"GET (.* 401|/checkup 403|/live\?brand=\d+ 40[34]|/brands/\d+/settings 40[34])", asked):
             problems.append(asked)
 
     async with async_playwright() as playwright:
@@ -372,6 +372,7 @@ async def test_the_chosen_project_is_the_one_that_changes(house):
     second = house.second()
     sign_in(house.db, "Robin")
     house.db.of(1).set_setting("notify_url", "https://ntfy.example/stream")
+    house.db.of(1).set_setting("notify_by", house.user("Robin")["id"] + 1)  # Ben, who comes next. He does not get to see an address of the owner
     house.db.insert("api_keys", name="Of the stream", token_hash="1", ending="x", brand_id=1, created_at="now")
     house.db.insert("api_keys", name="From before", token_hash="2", ending="x", created_at="now")
     page = await house.visit("Ben", (False, {1: "manager", second: "manager"}), "settings/1")
@@ -766,10 +767,12 @@ async def test_what_only_an_owner_may_closes(house, opened):
     assert "This Castwerk" not in await headings(page)
 
 
-async def test_no_link_for_a_password_that_the_container_sets(house, config):
+async def test_no_link_for_a_password_that_the_container_sets(house):
+    """The server refuses it, see test_people.py. Here is what the owner reads."""
     sign_in(house.db, "Robin")
-    config.password = PASSWORD
     page = await house.visit("Olga", OWNER, "settings")
+    refusal = {"detail": "the password is set by CASTWERK_PASSWORD, change it there"}
+    await page.route("**/api/people/*/invite", lambda route: route.fulfill(status=409, json=refusal))
     await button(page, "Edit Robin").click()
     sheet = page.get_by_role("dialog")
     await button(sheet, "New link").click()
@@ -801,11 +804,18 @@ async def test_moving_an_account_with_planned_posts(house):
     """They stay behind, and nobody would know why they do not go out."""
     account, second = house.account("discord"), house.second()
     house.account("telegram")
+    failed = house.account("mastodon")
     post = house.db.insert("posts", brand_id=1, status="scheduled", text="x", created_at="now", updated_at="now")
-    house.db.insert("targets", post_id=post, account_id=account, post_type="message", status="queued", due_at="2100-01-01T00:00:00Z")
+    for number, status in ((account, "queued"), (failed, "failed")):  # the post as a whole has failed, but this account still has its turn
+        house.db.insert("targets", post_id=post, account_id=number, post_type="message", status=status, due_at="2100-01-01T00:00:00Z")
     note = "Posts that are planned for this account stay in the old project."
-    for name, others in (("Anna", False), ("Robin", True)):  # at first there is only one person
-        page = await house.visit(name, path="accounts")
+    # At first there is only one person, who has planned it. Then the author is gone, and at last there are two people.
+    page = await house.visit("Anna", path="accounts")
+    for author, others in (("Anna", False), (None, True), ("Anna", True)):
+        if author and others:
+            page = await house.visit("Robin", path="accounts")
+        house.db.update("posts", post, created_by=author and house.user(author)["id"])
+        await page.reload()
         for label, planned in (("My discord", True), ("My telegram", False)):
             await page.locator(".acc", has_text=label).get_by_role("button", name="Settings").click()
             sheet = page.get_by_role("dialog")
@@ -827,11 +837,7 @@ async def test_what_goes_with_a_project(house):
 
     page.on("dialog", ask)
     await button(page, "Delete the project").click()
-    for text in ("a", "b"):
-        house.db.insert("posts", brand_id=second, text=text, created_at="now", updated_at="now")
-    await page.reload()
-    await button(page, "Delete the project").click()
-    assert asked[0] == "Delete the project Studio?" and "also those of other people: 2." in asked[1]
+    assert asked == ["Delete the project Studio?\n\nAll its posts and drafts are deleted too. What is online stays online."]
 
 
 async def test_the_address_goes_while_its_page_is_open(house):
@@ -851,3 +857,43 @@ async def test_the_address_goes_while_its_page_is_open(house):
     await expect(sheet.get_by_text("no longer go to an address they have entered")).to_be_visible()
     await button(sheet, "Save").click()
     await expect(field).to_have_value("")
+
+
+async def test_saving_messages_brings_no_old_address_back(house):
+    """Somebody else has replaced it, or its manager is gone, while this page was open and half changed."""
+    robin = sign_in(house.db, "Robin", False, MANAGER[1]) and house.user("Robin")["id"]
+    settings = house.db.of(1)
+    settings.set_setting("notify_url", "https://ntfy.example/robin")
+    settings.set_setting("notify_by", robin)
+    page = await house.visit("Anna", path="settings")
+    field, form = page.get_by_label("Message address"), page.locator("form", has=page.get_by_role("heading", name="Messages"))
+    await expect(field).to_have_value("https://ntfy.example/robin")
+    await form.get_by_label("Tell me").select_option("all")
+    await house.give("Robin", False, {"1": "editor"})
+    await page.wait_for_timeout(400)
+    await expect(form.get_by_label("Tell me")).to_have_value("all")  # what was chosen here stays
+    await button(form, "Save").click()
+    await expect(field).to_have_value("")
+    assert (settings.setting("notify_by"), settings.setting("notify_on")) == (robin, "all")
+    await house.ask("PUT", "/brands/1/settings", {"notify_url": "https://ntfy.example/new"})
+    await expect(field).to_have_value("https://ntfy.example/new")
+
+
+async def test_what_is_typed_stays_while_an_answer_is_on_its_way(house):
+    sign_in(house.db, "Robin", False, MANAGER[1])
+    page = await house.visit("Anna", path="settings")
+    field, held = page.get_by_label("Message address"), asyncio.Event()
+    await expect(field).to_have_value("")
+
+    async def slow(route):
+        await held.wait()
+        await route.continue_()
+
+    await page.route("**/api/brands/1/settings", slow)
+    async with page.expect_request("**/api/brands/1/settings"):
+        await house.give("Robin", False, {"1": "editor"})
+    await field.fill("https://ntfy.example/typed")
+    async with page.expect_response("**/api/brands/1/settings"):
+        held.set()
+    await page.wait_for_timeout(300)
+    await expect(field).to_have_value("https://ntfy.example/typed")

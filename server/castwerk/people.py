@@ -75,14 +75,16 @@ class Person:
 
     @property
     def releases(self) -> int:
-        """Who stands behind a post, see Publisher._foreign. The key of one project says nothing about any other one."""
-        return 0 if self.key_id is not None and not self.owner else self.id or 0
+        """Who stands behind a post, see Publisher._foreign. Below 0: only the key of one project, which this person has made."""
+        number = self.id or 0
+        return -number if self.key_id is not None and not self.owner else number
 
     def may(self, brand_id: int | None, role: str = EDITOR) -> bool:
         return self.owner or RANK.get(self.roles.get(brand_id, ""), 0) >= RANK[role]
 
 
-UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")  # the others have a category of their own
+# Letters and signs without a picture. The others that nobody can see have a category of their own.
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]")
 
 
 def plain_name(name: str) -> str:

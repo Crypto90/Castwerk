@@ -231,7 +231,9 @@ function EditSheet({ account, brands, onClose }: { account: Account; brands: Bra
   const change = (values: Partial<Account>) => setChanged({ ...changed, ...values })
   const setOptions = (options: Options) => change({ options })
   const form = useId()
-  const planned = store.state.names && brand !== account.brand_id && store.posts.some((post) => ['scheduled', 'live'].includes(post.state) && post.targets.some((target) => target.account_id === account.id))
+  // Whoever is alone has planned them all, but some may be from somebody who is gone.
+  const planned = brand !== account.brand_id && store.posts.some((post) => (store.state.names || !post.made_by)
+    && post.targets.some((target) => target.account_id === account.id && (target.status === 'queued' || post.state === 'live')))
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (await store.act(async () => { await patch(`/accounts/${account.id}`, { label, brand_id: brand, options: clean(options), secrets }); await store.reload('accounts') }, t('Saved'))) onClose()

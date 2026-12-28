@@ -1309,9 +1309,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if any(target["status"] not in ("draft", "queued", "missed", "failed", "cancelled") for target in targets):
                 raise HTTPException(409, "this post is already on its way")
             db.update(
-                "posts", post_id, released_by=current_person.get().releases, scheduled_at=clock.iso(due), valid_until="",
-                updated_at=_changed(post), **_rhythm(due, post["timezone"], post["repeat"], post),
+                "posts", post_id, scheduled_at=clock.iso(due), valid_until="", updated_at=_changed(post), **_rhythm(due, post["timezone"], post["repeat"], post),
             )
+            publisher.stand_behind(post_id, current_person.get(), [target["id"] for target in targets if access.sees_target(target["id"])])
             for target in targets:
                 # An account may have moved to another project meanwhile. Only somebody there may start it again.
                 if target["status"] == "queued" or target["status"] in ("missed", "failed") and access.sees_target(target["id"]):
@@ -1373,10 +1373,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def retry_target(target_id: int):
         target = idle_target(target_id, "failed", "missed", "uncertain", "cancelled", "queued", "waiting")
         db.update("targets", target_id, status="queued", due_at=clock.iso(clock.now()), attempts=0, committed_at=None, error="", hint="", finished_at=None)
-        db.run(
-            "UPDATE posts SET status='scheduled', valid_until='', scheduled_at=COALESCE(scheduled_at, ?), released_by=? WHERE id=?",
-            clock.iso(clock.now()), current_person.get().releases, target["post_id"],
-        )
+        db.run("UPDATE posts SET status='scheduled', valid_until='', scheduled_at=COALESCE(scheduled_at, ?) WHERE id=?", clock.iso(clock.now()), target["post_id"])
+        publisher.stand_behind(target["post_id"], current_person.get(), [target_id])
         publisher.log(target_id, "Started again by hand")
         bus.send("posts")
         publisher.wake()

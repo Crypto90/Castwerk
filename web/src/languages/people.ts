@@ -73,6 +73,6 @@ export const people = {
   'A manager of this project looks after its name, posting times, messages and the start of the stream.': 'Um Name, Postzeiten, Nachrichten und den Start des Streams kümmert sich die Projektleitung.',
   'The messages go to an address that {name} has entered. If you enter another one, they go there instead.': 'Die Nachrichten gehen an eine Adresse, die {name} eingetragen hat. Trägst du eine andere ein, gehen sie dorthin.',
   'Posts that are planned for this account stay in the old project. They only go out if whoever planned them is in the new one too.': 'Beiträge, die für dieses Konto geplant sind, bleiben im alten Projekt. Sie gehen nur raus, wenn die Person, die sie geplant hat, auch im neuen ist.',
-  'Its posts and drafts are deleted too, also those of other people: {count}. What is online stays online.': 'Seine Beiträge und Entwürfe werden mit gelöscht, auch die von anderen: {count}. Was online ist, bleibt online.',
+  'All its posts and drafts are deleted too. What is online stays online.': 'Alle seine Beiträge und Entwürfe werden mit gelöscht. Was online ist, bleibt online.',
   'The keys {name} has made where they are no manager any more stop working, for example the script in OBS. Messages of these projects no longer go to an address they have entered.': 'Schlüssel, die {name} erstellt hat, funktionieren überall dort nicht mehr, wo die Projektleitung wegfällt, zum Beispiel das Skript in OBS. Nachrichten dieser Projekte gehen nicht mehr an eine Adresse, die diese Person eingetragen hat.',
 } as const

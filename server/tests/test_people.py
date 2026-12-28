@@ -729,7 +729,7 @@ async def test_names_that_look_the_same(office):
     assert office.db.one("SELECT name FROM users WHERE id=?", jose["id"])["name"] == "Jos\u00e9"
     await ok(office.ask("nobody", "POST", "/api/join", {"token": jose["token"], "password": PASSWORD}))
     await ok(office.ask("nobody", "POST", "/api/login", {"name": "JOSE\u0301", "password": PASSWORD}))
-    for name in ("Jos\u00e9", "owner\u200c", "Ow\ufe0fner", "Owner\u2800", "O\u115fwner\u3164", "\uff2fwner", " Owner  ", "MANAGER"):
+    for name in ("Jos\u00e9", "owner\u200c", "Ow\ufe0fner", "Owner\u2800", "O\u115fwner\u3164", "Ow\u180bner", "Owner\U000e0080", "\uff2fwner", " Owner  ", "MANAGER"):
         await refused(office.ask("owner", "POST", "/api/people", {"name": name}), 409, "somebody with this name")
         await refused(office.ask("editor", "PUT", "/api/me", {"name": name}), 409, "somebody with this name")
     for name in ("\u200b", " ", "", "x" * 81):
@@ -975,14 +975,26 @@ async def test_who_stands_behind_a_post(office, monkeypatch):
     await refused(office.ask("editor", "POST", f"/api/targets/{target()}/retry", {}), 404, "")
     await ok(office.ask("owner", "POST", f"/api/targets/{target()}/retry", {}))  # somebody who is in both projects says so
     assert await goes_out(target())
+    # Another time or a new start changes no words. So it does not take the post away from the owner, whose other accounts may have moved.
     await ok(office.ask("editor", "POST", f"{posts}/move", {"scheduled_at": "2100-01-01T10:00"}))
+    assert await goes_out(target())
+    await ok(office.ask("editor", "POST", f"/api/targets/{target()}/retry", {}))
+    assert await goes_out(target())
+    await ok(office.ask("editor", "PUT", posts, {**plan, "text": "other words again"}))
     assert not await goes_out(target())
-    office.db.run("UPDATE targets SET status='queued'")
+    office.db.update("accounts", office.account_id, brand_id=office.second)
     await ok(office.ask("owner", "POST", f"{posts}/move", {"scheduled_at": "2100-01-01T10:00"}))
     assert await goes_out(target())
     office.db.run("DELETE FROM targets")
     made = await ok(office.client.post("/api/posts", json=plan, headers={"Authorization": f"Bearer {key}"}))
-    assert not await goes_out(made["targets"][0]["id"])  # a key of the owner, but for one project
+    [scripted] = made["targets"]
+    assert not await goes_out(scripted["id"])  # a key of the owner, but for one project, and others there may have it
+    office.db.run("UPDATE targets SET status='queued'")
+    office.db.run("DELETE FROM users WHERE owner=0")
+    assert await goes_out(scripted["id"])  # nobody else is here, so it is a script of the owner
+    office.db.run("UPDATE targets SET status='queued'")
+    office.db.run("UPDATE posts SET released_by=-2")  # with a key of somebody who is gone
+    assert not await goes_out(scripted["id"])
     assert "released_by" not in made
 
 

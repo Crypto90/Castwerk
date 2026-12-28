@@ -21,8 +21,8 @@ export function useFinisher() {
 /** Whether this person can connect an account again, and who does it otherwise. */
 export function useConnects() {
   const store = useStore()
-  return ({ brand_id, platform }: Pick<Account, 'brand_id' | 'platform'>): { mine: boolean; who: string } => {
-    const method = store.platform(platform)?.method
+  return ({ brand_id, platform }: Pick<Account, 'brand_id' | 'platform'>, kind = ''): { mine: boolean; who: string } => {
+    const method = store.platform(platform)?.types.find((type) => type.key === kind)?.method ?? store.platform(platform)?.method
     const managers = method === 'token' || (method === 'browser' && !!store.state.locked)
     return {
       mine: store.me.owner || (managers && store.may(brand_id, 'manager')),

@@ -854,6 +854,7 @@ async def test_send_now_leaves_out_accounts_of_other_projects(office):
     assert [bool(row["live_at"]) for row in db.all("SELECT live_at FROM posts WHERE status='live' ORDER BY id")] == [True, False, False]
     db.run("UPDATE posts SET live_at=''")
     assert (await office.ask("owner", "POST", "/api/live/now", {"posts": posts[:2]})).json() == {"posts": 2}
+    assert {row["released_by"] for row in db.all("SELECT released_by FROM posts WHERE id IN (?, ?)", *posts[:2])} == {0, 1}  # only where it was needed
 
 
 @pytest.fixture

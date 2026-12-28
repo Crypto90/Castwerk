@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { del, get, post as send, put } from '../api'
 import { t } from '../language'
 import { Once } from '../Once'
@@ -34,7 +34,7 @@ export const NameAndColor = ({ name, color, onChange, fresh }: { name: string; c
 )
 
 function Basics({ brand, shared }: { brand: Brand; shared: boolean }) {
-  const { act, accounts, brands, me, posts, reload } = useStore()
+  const { act, accounts, brands, me, reload } = useStore()
   const [changed, setChanged] = useState<Partial<Brand>>({}) // the rest follows what somebody else may change meanwhile
   const [time, setTime] = useState('18:00')
   const { name, color, phone, slots } = { ...brand, ...changed }
@@ -51,8 +51,7 @@ function Basics({ brand, shared }: { brand: Brand; shared: boolean }) {
       setChanged({})
     }, t('Saved'))
   }
-  const lost = posts.filter((post) => post.brand_id === brand.id).length
-  const remove = () => confirm(`${t('Delete the project {name}?', { name: brand.name })}${lost ? `\n\n${t('Its posts and drafts are deleted too, also those of other people: {count}. What is online stays online.', { count: lost })}` : ''}`) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') })
+  const remove = () => confirm(`${t('Delete the project {name}?', { name: brand.name })}\n\n${t('All its posts and drafts are deleted too. What is online stays online.')}`) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') })
   return (
     <form className="panel stack" onSubmit={save}>
       <h2>{t('Name and posting times')}</h2>
@@ -112,14 +111,17 @@ function Messages({ brand }: { brand: Brand }) {
   const [stored, setStored] = useState<BrandSettings>()
   const [draft, setDraft] = useState<BrandSettings>({ notify_url: '', notify_on: 'problems', notify_by: '' })
   const take = (settings: BrandSettings) => { setStored(settings); setDraft(settings) }
-  const load = useCallback(() => void get<BrandSettings>(path).then(take, () => {}), [path])
+  const typed = useRef(false) // asked again when the answer is there: it may take a moment, and somebody types meanwhile
+  typed.current = !!stored && (draft.notify_url !== stored.notify_url || draft.notify_on !== stored.notify_on)
+  const load = useCallback(() => void get<BrandSettings>(path).then((settings) => { if (!typed.current) take(settings) }, () => {}), [path])
   useEffect(load, [load])
-  // The address goes with whoever has entered it, when they do not manage the project any more.
-  const typed = !!stored && (draft.notify_url !== stored.notify_url || draft.notify_on !== stored.notify_on)
-  useEffect(() => onEvent((event) => { if (event.kind === 'people' && !typed) load() }), [onEvent, load, typed])
+  // The address goes with whoever has entered it, when they do not manage the project any more, and another manager can change it.
+  useEffect(() => onEvent((event) => { if (event.kind === 'people' || event.kind === 'brands') load() }), [onEvent, load])
   const save = (event: FormEvent) => {
     event.preventDefault()
-    act(async () => take(await put<BrandSettings>(path, draft)), t('Saved'))
+    // Only what was changed here. The address on this page may be an old one that somebody has replaced meanwhile.
+    const { notify_url, notify_on } = draft
+    act(async () => take(await put<BrandSettings>(path, { notify_on, ...(notify_url !== stored?.notify_url && { notify_url }) })), t('Saved'))
   }
   if (!stored) return null
   return (

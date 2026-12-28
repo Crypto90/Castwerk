@@ -920,7 +920,7 @@ async def test_only_what_somebody_can_do_something_about_needs_them(config, inte
         await at.be("Ellie")
         await page.goto("/#/plan")
         await expect(needs).to_have_count(6)
-        await expect(page).to_have_title("(6) Planner · Castwerk")
+        await expect(page).to_have_title("(5) Planner · Castwerk")  # the one that waits needs a manager
         await at.ask("PATCH", f"/accounts/{moved}", {"brand_id": 2})
         await expect(needs).to_have_count(1)
         await expect(needs).to_contain_text("My x")
@@ -995,6 +995,7 @@ async def test_a_post_that_still_counts_for_the_limits(config, interface):
     ("Ellie", True, "instagram", "A manager of this project has to connect this account again first."), ("Ellie", False, "instagram", "The owner has to connect"),
     ("Max", False, "instagram", "The owner has to connect"), ("Max", True, "instagram", "Open the account"), ("Ellie", False, "bluesky", "A manager of this project has"),
     ("Max", False, "bluesky", "Open the account"), ("Owner", False, "instagram", "Open the account"),
+    ("Max", True, "tiktok", "The owner has to connect"),  # its story goes through the phone
 ])
 async def test_who_connects_an_account_again(config, interface, monkeypatch, name, closed_off, platform, says):
     """The advice of the server is for whoever can follow it."""
@@ -1002,13 +1003,14 @@ async def test_who_connects_an_account_again(config, interface, monkeypatch, nam
     async with office(config, interface, "Ellie", "Max") as at:
         account = at.account(platform)
         at.db.update("accounts", account, status="needs_login")
-        number = at.post((account, "post", "failed", {}))
-        at.db.run("UPDATE targets SET error='signed out', hint='Open the account, finish what the page asks for, then try again.'")
-        await at.be(name)
-        await at.page.goto(f"/#/post/{number}")
-        await expect(at.page.get_by_role("dialog").get_by_text("signed out")).to_be_visible()
-        [hint] = await at.page.get_by_role("dialog").locator(".target p.small.muted").all_inner_texts()
-        assert hint.startswith(says)
+        for status in ("failed", "draft"):  # a draft that was rehearsed
+            number = at.post((account, "story" if platform == "tiktok" else "post", status, {}))
+            at.db.run("UPDATE targets SET error='signed out', hint='Open the account, finish what the page asks for, then try again.'")
+            await at.be(name)
+            await at.page.goto(f"/#/post/{number}")
+            await expect(at.page.get_by_role("dialog").get_by_text("signed out")).to_be_visible()
+            [hint] = await at.page.get_by_role("dialog").locator(".target p.small.muted").all_inner_texts()
+            assert hint.startswith(says)
 
 
 async def test_the_number_at_the_planner(config, interface):

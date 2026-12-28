@@ -37,6 +37,7 @@ from .db import Database
 from .events import Bus
 from .language import tr
 from .media import DOCUMENT_TYPES, VIDEO_TYPES, MediaError, Pipeline
+from .people import Person
 from .phone import Phone, PhoneError
 from .platforms import DRIVERS
 from .platforms.base import (
@@ -275,12 +276,20 @@ class Publisher:
 
     def _foreign(self, target_id: int) -> bool:
         """The account has moved to another project, or it was in another one from the start. Then whoever stands behind the post has
-        to belong there still: neither somebody who was taken out of it, nor somebody who has changed the words without ever being in it."""
+        to belong there still: neither somebody who was taken out of it, nor somebody who has changed the words without ever being in it.
+        A key of one project may be in the hands of others there. But where nobody else works, it can only be a script of the owner."""
         return self.db.one(
             "SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id JOIN accounts a ON a.id=t.account_id WHERE t.id=? AND a.brand_id<>p.brand_id"
             " AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.released_by AND (u.owner=1 OR EXISTS"
-            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=a.brand_id)))", target_id,
+            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=a.brand_id))"
+            " OR u.id=-p.released_by AND u.owner=1 AND NOT EXISTS (SELECT 1 FROM members))", target_id,
         ) is not None
+
+    def stand_behind(self, post_id: int, person: Person, targets: list[int]) -> None:
+        """Somebody starts these again, or at another time. They change no words, so they only take over the post where it would stay
+        behind otherwise: its other accounts may be in a project that they are not in."""
+        if any(self._foreign(target_id) for target_id in targets):
+            self.db.update("posts", post_id, released_by=person.releases)
 
     def _pace(self, target: dict, platform, options: dict, now: datetime) -> datetime | None:
         """When this account may post next, or None for right now."""
