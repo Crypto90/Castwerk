@@ -323,7 +323,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         else:
             LOG.warning("CASTWERK_PASSWORD was given to somebody who is not an owner any more. Change it to give it to the first owner.")
     if not db.one("SELECT id FROM brands LIMIT 1"):
-        db.insert("brands", name="My brand", created_at=clock.iso(clock.now()))
+        db.insert("brands", name="My project", created_at=clock.iso(clock.now()))
     if db.setting("installation") is None:
         db.set_setting("installation", secrets.token_hex(8))
 
@@ -489,7 +489,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             people.set_password(user_id, body.password)
         first_zone(body.timezone)
         db.set_setting("seen_language", current_language.get())
-        db.run("UPDATE brands SET name=? WHERE name='My brand'", tr("My project"))
+        db.run("UPDATE brands SET name=? WHERE name IN ('My project', 'My brand')", tr("My project"))
         set_cookie(response, user_id)
         return {"ok": True}
 
@@ -506,6 +506,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         sessions.succeeded(who)
         if user["id"] == people.first_owner()["id"]:
             first_zone(body.timezone)
+            if db.setting("seen_language") is None:  # nobody has seen the page for the first password, because CASTWERK_PASSWORD is set
+                db.run("UPDATE brands SET name=? WHERE name='My project'", tr("My project"))
             db.set_setting("seen_language", current_language.get())  # for messages, as long as nobody has chosen one
         return {"ok": True}
 

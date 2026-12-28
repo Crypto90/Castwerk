@@ -123,7 +123,7 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
       {target.error && <p className={`note ${status === 'queued' ? 'warn' : status === 'cancelled' ? '' : 'bad'}`}>{target.error}{status === 'queued' && target.due_at && ` ${t('Next try at {time}.', { time: clockTime(target.due_at, store.settings.timezone) })}`}</p>}
       {status === 'waiting' && somebody
         ? <p className="note">{somebody}</p>
-        : target.error && account?.status === 'needs_login' && !connects.mine ? <p className="small muted">{connects.who}</p>
+        : target.error && status !== 'uncertain' && account?.status === 'needs_login' && !connects.mine ? <p className="small muted">{connects.who}</p>
         : target.hint && !later && <p className="small muted">{target.hint}</p>}
       {target.url && <a className="row" style={{ gap: 6 }} href={target.url} target="_blank" rel="noreferrer"><Icon name="out" size={15} /><span className="clip">{target.url}</span></a>}
 

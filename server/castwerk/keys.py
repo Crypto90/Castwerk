@@ -48,9 +48,6 @@ class ApiKeys:
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def revoke_all(self) -> None:
-        self.db.run("DELETE FROM api_keys")
-
     def create(self, name: str, brand_id: int, user_id: int | None, scope: str = "") -> tuple[int, str]:
         """The key itself is returned once and never stored."""
         token = PREFIX + secrets.token_urlsafe(32)
@@ -82,6 +79,3 @@ class ApiKeys:
             self.db.update("api_keys", row["id"], used_at=clock.iso(now))
         everything = row["brand_id"] is None
         return Person(row["user_id"], row["name"], everything, {} if everything else {row["brand_id"]: MANAGER}, key_id=row["id"], scope=row["scope"])
-
-    def revoke(self, key_id: int) -> None:
-        self.db.run("DELETE FROM api_keys WHERE id=?", key_id)

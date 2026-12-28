@@ -996,21 +996,22 @@ async def test_a_post_that_still_counts_for_the_limits(config, interface):
     ("Max", False, "instagram", "The owner has to connect"), ("Max", True, "instagram", "Open the account"), ("Ellie", False, "bluesky", "A manager of this project has"),
     ("Max", False, "bluesky", "Open the account"), ("Owner", False, "instagram", "Open the account"),
     ("Max", True, "tiktok", "The owner has to connect"),  # its story goes through the phone
+    ("Max", False, "instagram story", "The owner has to connect"),  # and this one through the sign-in of the window
 ])
 async def test_who_connects_an_account_again(config, interface, monkeypatch, name, closed_off, platform, says):
     """The advice of the server is for whoever can follow it."""
     monkeypatch.setattr(Browsers, "locked", property(lambda _self: closed_off))
     async with office(config, interface, "Ellie", "Max") as at:
-        account = at.account(platform)
+        account = at.account(platform.split()[0])
         at.db.update("accounts", account, status="needs_login")
-        for status in ("failed", "draft"):  # a draft that was rehearsed
-            number = at.post((account, "story" if platform == "tiktok" else "post", status, {}))
+        for status in ("failed", "draft", "uncertain"):  # a draft that was rehearsed
+            number = at.post((account, "story" if platform in ("tiktok", "instagram story") else "post", status, {}))
             at.db.run("UPDATE targets SET error='signed out', hint='Open the account, finish what the page asks for, then try again.'")
             await at.be(name)
             await at.page.goto(f"/#/post/{number}")
             await expect(at.page.get_by_role("dialog").get_by_text("signed out")).to_be_visible()
             [hint] = await at.page.get_by_role("dialog").locator(".target p.small.muted").all_inner_texts()
-            assert hint.startswith(says)
+            assert hint.startswith(says if status != "uncertain" else "Open the account")  # there it warns that the post may be online already
 
 
 async def test_the_number_at_the_planner(config, interface):

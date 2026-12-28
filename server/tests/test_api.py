@@ -277,7 +277,7 @@ async def test_nothing_without_a_session(guest):
                 assert (await guest.request(method, path, headers={"Host": host})).status_code == 401
     for path in ("//api/brands", "/API/brands", "/api/brands/", "/%61pi/brands", "/api%2Fbrands", "/api/health/../brands"):
         reply = await guest.get(path)
-        assert "My brand" not in reply.text
+        assert "My project" not in reply.text
 
 
 async def test_other_websites_cannot_act_for_the_user(client):
@@ -1393,6 +1393,15 @@ async def test_the_first_brand_has_a_german_name(guest):
     await ok(guest.post("/api/setup", json={"password": PASSWORD}, headers={"X-Castwerk-Language": "de"}))
     assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == ["Mein Projekt"]
     assert (await ok(guest.get("/api/state")))["me"]["name"] == "Admin"
+
+
+async def test_the_first_project_has_a_german_name_without_that_page(config, fake):
+    """With CASTWERK_PASSWORD nobody chooses a first password, so the first sign-in is the first moment that tells the language."""
+    config.password = "from the outside"
+    async with running(config) as guest:
+        for language, name in (("de", "Mein Projekt"), ("en", "Mein Projekt")):
+            await ok(guest.post("/api/login", json={"password": "from the outside"}, headers={"X-Castwerk-Language": language}))
+            assert [brand["name"] for brand in await ok(guest.get("/api/brands"))] == [name]
 
 
 async def test_a_post_for_the_next_stream(client):

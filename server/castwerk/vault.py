@@ -104,9 +104,6 @@ class Sessions:
         row = self.db.one("SELECT user_id, expires_at FROM sessions WHERE token_hash=?", self._hash(token))
         return row["user_id"] if row and row["expires_at"] > clock.iso(clock.now()) else None
 
-    def valid(self, token: str | None) -> bool:
-        return self.user(token) is not None
-
     def revoke(self, token: str) -> None:
         self.db.run("DELETE FROM sessions WHERE token_hash=?", self._hash(token))
 

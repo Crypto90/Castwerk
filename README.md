@@ -52,7 +52,7 @@ with your own browser and your own account, at a human pace, and does not disgui
 platform can ask you to confirm your identity, limit the account or close it. X threatens permanent suspension.
 [docs/PLATFORMS.md](docs/PLATFORMS.md) lists the risk and the limits of each platform. Start with an account you could lose.
 
-This is version 0.1. The website drivers were built from public sources and tested against copies of the pages, **not yet
+This is version 0.2. The website drivers were built from public sources and tested against copies of the pages, **not yet
 against live accounts**. Press **Rehearse** once for each post type: it does everything except the last click. For a
 website you also find a picture of the page under **Show log**. Sites also change their pages, and then a driver needs an update. Castwerk stops and tells you, with a picture.
 
@@ -140,11 +140,11 @@ Under **Settings, People**, invite somebody and choose for every project what th
 
 ![Inviting somebody](docs/images/people.png)
 
-| | writes and plans posts | connects accounts, opens their windows, finishes posts | everything else |
+| | writes and plans posts | connects accounts, opens their windows, finishes posts, changes the settings of the project (posting times, messages, stream, API keys) | everything else |
 |---|---|---|---|
 | **Editor** of a project | yes | no | no |
 | **Manager** of a project | yes | yes | no |
-| **Owner** | yes, everywhere | yes, everywhere | people, projects, phones, backups, pause |
+| **Owner** | yes, everywhere | yes, everywhere | yes: people, projects, phones, backups, pause |
 
 Nobody sees anything of a project they are not in. Every post shows who wrote it. When you remove somebody, their open pages and the API keys they made stop working at once,
 and messages no longer go to an address they have entered.

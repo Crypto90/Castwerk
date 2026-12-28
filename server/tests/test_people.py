@@ -635,7 +635,7 @@ async def test_messages_stop_with_the_manager_who_has_entered_the_address(office
     if change == "make an owner":
         assert len(sent) == 3 and shown
     else:
-        assert sent == ["My brand: before"] and shown == ""  # so the owner sees that there is none
+        assert sent == ["My project: before"] and shown == ""  # so the owner sees that there is none
         await refused(office.ask("owner", "POST", f"{path}/test", {}), 409, "enter an address first")
 
 

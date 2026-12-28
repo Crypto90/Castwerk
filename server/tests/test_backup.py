@@ -1109,7 +1109,7 @@ async def test_the_way_back(source, empty, samples, ended):
         assert set(await ok(client.post("/api/backup/before"))) == {"restarts", "keeps_password", "name"} and ended == [1, 1]
         assert len(client.db.all("SELECT * FROM accounts")) == 2  # nothing has changed until the restart
     async with opened(empty, dict(client.cookies)) as client:
-        assert [brand["name"] for brand in client.db.all("SELECT name FROM brands")] == ["My brand", "Only here", "And this"]
+        assert [brand["name"] for brand in client.db.all("SELECT name FROM brands")] == ["My project", "Only here", "And this"]
         assert files(empty.media_dir) == {"own.jpg": b"own picture"} and files(empty.profiles_dir) == own
         assert leftovers(empty) == ["before-restore"] and len(files(empty.data_dir / "before-restore" / "media")) == 3
         # What went out in the meantime is not known here, so everything is as calm as after a restore.

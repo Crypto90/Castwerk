@@ -174,7 +174,8 @@ SCHEMA = [
         PRIMARY KEY (brand_id, key));
     ALTER TABLE sessions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
     ALTER TABLE posts ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
-    -- Who has planned, changed or started it last, so who stands behind what it says now. Below 0: a key of this person.
+    -- Who has planned or changed it last, so who stands behind what it says now. Below 0: a key of this person for one project.
+    -- Whoever only starts it again takes over where it would stay behind otherwise, see Publisher.stand_behind.
     ALTER TABLE posts ADD COLUMN released_by INTEGER NOT NULL DEFAULT 0;
     -- Without a brand: a file whose project is gone, and a key from before there were projects. Both belong to the owner.
     ALTER TABLE media ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL;
