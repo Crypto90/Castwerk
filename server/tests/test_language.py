@@ -1,8 +1,9 @@
 import json
 import re
 import sys
-import time
 from pathlib import Path
+
+from speed import explodes
 
 from castwerk import language
 from castwerk.language import tr
@@ -52,13 +53,11 @@ def test_the_german_table_fits():
 
 def test_a_hostile_text_takes_no_time():
     """A foreign server may have said it. Everybody else waits while it is translated."""
+    shapes = (lambda text: text, lambda text: f"x{text}", lambda text: f"{(' → ' * len(text))[: len(text)]}{text}")
     for unit in (" → ", " (", ") ", ": ", "\n", ". A", "“", " → x (y) ", "a: "):
         for size in (900, 4900, 200_000):
-            text = (unit * size)[:size]
-            for shown in (text, f"x{text}", f"{(' → ' * size)[: size // 2]}{text[: size // 2]}"):
-                start = time.perf_counter()
-                tr(shown, "de")
-                assert time.perf_counter() - start < 0.5, (unit, size)
+            for number, shape in enumerate(shapes):
+                assert not explodes(lambda size, unit=unit, shape=shape: tr(shape((unit * size)[:size]), "de"), size), (unit, size, number)
 
 
 def test_the_first_place_that_fits():

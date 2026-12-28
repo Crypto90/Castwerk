@@ -6,6 +6,7 @@ There are two projects, “Stream” (1) and “Studio” (2). Nothing that some
 
 import asyncio
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -44,7 +45,15 @@ async def office(config, interface, *names: str, **options):
         page.on("request", lambda request: any(part in request.url for part in ("/api/events", "/api/media?name=")) or asked.add(request))
         for end in ("requestfinished", "requestfailed"):
             page.on(end, asked.discard)
-        page.on("response", lambda reply: reply.status >= 400 and refused.append((reply.request.method, reply.url, reply.status)))
+
+        def note(reply) -> None:
+            """What nobody sees does not count. The page asks for a check soon after somebody has typed, and for the stream of the project.
+            When that project or a file is taken away in this very moment, it is refused, and asked again as soon as the page knows more."""
+            on_its_way = reply.status == 404 and re.search(r"/api/(check|live\?brand=\d+)$", reply.url)
+            if reply.status >= 400 and not on_its_way:
+                refused.append((reply.request.method, reply.url, reply.status))
+
+        page.on("response", note)
 
         def account(platform: str, brand: int = 1, **more) -> int:
             return db.insert("accounts", brand_id=brand, platform=platform, label=f"My {platform}", created_at=stamp, status="connected", options=more)

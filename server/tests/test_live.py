@@ -2,7 +2,6 @@
 """Posts that go out when the stream starts: never twice for one evening, and never for a stream that is long running."""
 
 import asyncio
-import time
 import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
@@ -11,6 +10,8 @@ import httpx
 import pytest
 from test_api import client, fake, guest  # noqa: F401
 from test_people import office  # noqa: F401
+
+from speed import explodes
 
 from castwerk import clock, live
 from castwerk.compose import check_target
@@ -937,12 +938,13 @@ async def test_words_do_not_reach_an_account_of_another_project(office):
 
 def test_filling_in_takes_no_time():
     """An editor may send any text, and everybody else waits for it."""
+    shapes = {
+        "after": lambda many: f"{{title}}{many}", "before": lambda many: f"{many}{{title}}", "in brackets": lambda many: f"{many}{{title}}{')' * len(many)}",
+        "around": lambda many: f"x{many}{{title}}{many}x", "elsewhere": lambda many: f"{{title}}x{many}x",
+    }
     for around in (" ", "-", " - ", "\t", "#", "(", "*", "_", "„", "{game}", "{title} ", "{title}#", "({title})", ", {game}"):
-        many = (around * 50_000)[:50_000]
-        for text in (f"{{title}}{many}", f"{many}{{title}}", f"{around * 10_000}{{title}}{')' * 10_000}", f"x{many}{{title}}{many}x", f"{{title}}x{many}x"):
-            start = time.perf_counter()
-            fill(text, {})
-            assert time.perf_counter() - start < 0.5, (around, text[:20])
+        for name, shape in shapes.items():
+            assert not explodes(lambda size, around=around, shape=shape: fill(shape((around * size)[:size]), {}), 16_000), (around, name)
 
 
 async def test_a_script_that_is_gone_is_not_heard_any_more(desk):
