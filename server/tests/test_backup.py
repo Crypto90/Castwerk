@@ -1431,6 +1431,7 @@ async def test_the_note_about_the_restore(config, interface):
         for made_at, words, others in ((at(), keys, back), (None, back, keys)):
             page.db.set_setting("restored", {"made_at": made_at, "missed": 3})
             await page.goto("/#/plan")
+            await expect(page.get_by_role("heading", name="Connect your first account")).to_be_visible()  # otherwise the page never leaves the settings, and asks nothing
             await page.goto("/#/settings")
             await expect(page.get_by_text(words)).to_be_visible()
             await expect(page.get_by_text(others)).to_have_count(0)

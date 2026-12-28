@@ -654,8 +654,11 @@ async def test_the_way_back_to_a_post_has_no_gaps(config, interface):
         await expect(page.get_by_role("button", name="Use in this post")).to_have_count(0)  # this is not saved yet
         await save(page)
 
-        # Meanwhile somebody else has changed the post. Nothing gets lost until the user has decided.
-        await page.evaluate(send, "Their text")
+        # Meanwhile somebody else has changed the post, and the page has heard of it. Nothing gets lost until the user has decided.
+        async with page.expect_response(lambda reply: reply.url.endswith("/api/posts") and reply.request.method == "GET") as heard:
+            await page.evaluate(send, "Their text")
+        await (await heard.value).finished()
+        await page.wait_for_timeout(300)
         await saved(page).get_by_role("button", name="Use in this post").click()
         await expect(text).to_have_value("Their text")
         await expect(tiles).to_have_count(1)
@@ -669,6 +672,38 @@ async def test_the_way_back_to_a_post_has_no_gaps(config, interface):
         # The account it was made for is not in this post any more.
         await page.goto("/#/compose?media=1&pick=9:story")
         await expect(tiles).to_have_count(1)
+
+
+async def test_somebody_changes_the_post_in_the_very_moment(config, interface):
+    """Back at the post before the page has heard of it. Then it says so there, and the user decides as well."""
+    async with opened(config, interface) as page:
+        page.db.insert("accounts", brand_id=1, platform="x", label="My X", created_at="2026-01-01T00:00:00Z", status="connected")
+        send = """(text) => fetch(text === 'Friday' ? '/api/posts' : '/api/posts/1', {
+            method: text === 'Friday' ? 'POST' : 'PUT', headers: { 'X-Castwerk': '1', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, targets: [{ account_id: 1, post_type: 'post' }] }),
+        })"""
+        await page.goto("/#/plan")
+        await page.evaluate(send, "Friday")
+        await page.goto("/#/compose/1")
+        text, go_on = page.get_by_label("Text", exact=True), asyncio.Event()
+        await text.fill("My long text")
+        await page.get_by_role("button", name="Make a picture").click()
+        await save(page)
+
+        async def late(route):
+            if route.request.method == "GET":
+                await go_on.wait()
+            await route.continue_()
+
+        await page.route("**/api/posts", late)
+        await page.evaluate(send, "Their text")
+        await saved(page).get_by_role("button", name="Use in this post").click()
+        await expect(text).to_have_value("My long text")
+        go_on.set()
+        await expect(page.get_by_text("This post was changed somewhere else while you had it open here.")).to_be_visible()
+        await expect(text).to_have_value("My long text")
+        await page.get_by_role("button", name="Show that version").click()
+        await expect(text).to_have_value("Their text")
 
 
 async def test_back_and_a_reload_show_what_was_saved(config, interface):
