@@ -517,11 +517,11 @@ async def test_an_account_of_another_project_in_a_post(config, interface):
         await expect(rows.nth(0).locator(".grow")).to_have_text("An account of another project")
         await expect(rows.nth(0)).to_contain_text("Failed")
         await expect(buttons(rows.nth(0))).to_have_count(0)
-        assert await buttons(rows.nth(1)).count() > 0
+        await expect(buttons(rows.nth(1))).not_to_have_count(0)
         await at.be("Bo")
         await page.goto(f"/#/post/{number}")
         await expect(rows.nth(0)).to_contain_text("My bluesky")
-        assert await buttons(rows.nth(0)).count() > 0
+        await expect(buttons(rows.nth(0))).not_to_have_count(0)
 
 
 # ---------------------------------------------------------------- what others do while a page is open
@@ -734,7 +734,7 @@ async def test_a_new_post_whose_project_is_taken_away(config, interface):
         await at.give("Bo", {1: "editor", 3: "editor"})
         await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()
         await expect(page.get_by_text("Internal news")).to_be_visible()
-        assert await page.locator("main button").all_inner_texts() == ["Go on in Stream", "Go on in Club"]
+        await expect(page.locator("main button")).to_have_text(["Go on in Stream", "Go on in Club"])
         await page.goto("/#/compose?day=2100-01-04&time=12:00&brand=1")  # a free posting time in the planner
         await page.reload()
         await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()

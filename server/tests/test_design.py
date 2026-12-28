@@ -537,7 +537,7 @@ async def test_from_the_plan_to_the_post_and_to_the_next_week(config, interface)
         await page.goto("/#/media")
         await page.get_by_role("button", name="Make a picture").click()
         heading, first = words(page)
-        assert await page.get_by_label("Main colour").input_value() == "#7c3aed"  # that of the brand
+        await expect(page.get_by_label("Main colour")).to_have_value("#7c3aed")  # that of the project
         await page.get_by_role("button", name="This week").click()  # at the weekend a new plan starts with the next one
         await heading.fill("Sendeplan")
         await first.fill("Zelda")

@@ -185,7 +185,8 @@ async def test_signed_out(make_job):
 @pytest.mark.parametrize("text", ["Heute live! #gaming", "Danke @max", "Teil 1 #हिन्दी\n---\nTeil 2"])
 async def test_the_list_of_suggestions_never_covers_the_button(make_job, text):
     browsers = site(created(1), created(2))
-    assert (await publish(make_job("x", "post", text, browsers=browsers))).url.endswith("/1")
+    result = await publish(make_job("x", "post", text, browsers=browsers))
+    assert result.url in ("https://x.com/me/status/1", "https://x.com/me/status/42")  # the answer of X, or its message when that is faster
     assert [body["text"].strip() for body in browsers.sent(API)] == text.split("\n---\n")
 
 
