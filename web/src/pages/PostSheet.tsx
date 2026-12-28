@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { del, get, post as send } from '../api'
+import { GoneTile } from '../Dropzone'
 import { fileAddress } from '../installation'
 import { t, type Text } from '../language'
 import { BrowserScreen, PhoneScreen } from '../Live'
 import { withScheme } from '../link'
 import { AccountBadge, PostStatus, useFinisher } from '../members'
+import { useOpened } from '../opened'
 import { go } from '../route'
 import { useStore } from '../store'
 import { clockTime, showMoment } from '../time'
@@ -22,7 +24,7 @@ const FOOT = { paddingInline: 'min(14px, 2.4vw)' }
 export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) {
   const store = useStore()
   const post = store.posts.find((item) => item.id === id)
-  if (!post) return <Sheet title={t('Post')} onClose={onClose}><Empty title={t('This post no longer exists')}><p>{t('It was deleted, or it is over and older than the last 500 posts.')}</p></Empty></Sheet>
+  if (!post) return <Sheet title={t('Post')} onClose={onClose}><Empty title={t('This post no longer exists')}><p>{t('It was deleted, moved to a project that you are not in, or it is over and older than the last 500 posts.')}</p></Empty></Sheet>
   const started = post.targets.some((target) => ['running', 'done', 'uncertain', 'waiting'].includes(target.status))
   const duplicate = async () => {
     let copy: Post | undefined
@@ -51,7 +53,7 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
         {post.link && <a href={post.link} target="_blank" rel="noreferrer">{post.link}</a>}
         {post.media.length > 0 && (
           <div className="tiles" style={{ gridTemplateColumns: 'repeat(auto-fill, 84px)' }}>
-            {post.media.map((file, index) => <div key={index} className="tile"><img src={fileAddress(file, 'thumb')} alt="" /></div>)}
+            {post.media.map((file, index) => store.gone(file) ? <GoneTile key={index} /> : <div key={index} className="tile"><img src={fileAddress(file, 'thumb')} alt="" /></div>)}
           </div>
         )}
         {post.state === 'live' && <p className="small muted row"><Icon name="repeat" size={15} />{post.on_live === 'once' ? t('Goes out once, when your next stream starts') : t('Goes out every time your stream starts')}</p>}
@@ -81,8 +83,6 @@ function ForeignRow({ post, target }: { post: Post; target: Target }) {
 function TargetRow({ post, target }: { post: Post; target: Target }) {
   const store = useStore()
   const [open, setOpen] = useState(false)
-  const [live, setLive] = useState(false)
-  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const account = store.account(target.account_id)
   const platform = store.platform(account?.platform ?? '')
@@ -98,6 +98,10 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
   }
   const visible = method === 'browser' ? !!account?.window : method === 'phone'
   const somebody = useFinisher()(target, post.brand_id) // who presses the button, if it is not this person
+  // Somebody else can be faster, or take away the role. Then the row says how it stands, and what was open for it closes.
+  const answerable = ['waiting', 'uncertain', 'failed', 'missed'].includes(status)
+  const [live, setLive] = useOpened<boolean>(() => (!somebody && ['waiting', 'running'].includes(status)) || undefined, () => false)
+  const [confirming, setConfirming] = useOpened<boolean>(() => answerable || undefined, () => false)
   const ready = visible && !!target.shot && !target.error // it is filled in already, and not only its time has come
   const own = target.options.media as number[] | undefined
   // The limits of an account and a second try move a post to a later time than the planned one.
@@ -121,7 +125,7 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
       <div className="row wrap">
         {status === 'waiting' && visible && !somebody && <button className={`btn small ${ready ? 'main-action' : ''}`} onClick={() => setLive(true)}><Icon name={method === 'phone' ? 'phone' : 'window'} size={16} />{method === 'phone' ? t('Open the phone') : t('Open the window')}</button>}
         {method !== 'token' && !somebody && ['waiting', 'queued', 'failed', 'missed'].includes(status) && <button className={`btn small ${status === 'waiting' && !ready ? 'main-action' : ''}`} disabled={busy} onClick={() => run('assist', t('Filling it in for you'))}>{status === 'waiting' && target.shot ? t('Fill in again') : t('Fill in, I press the button')}</button>}
-        {['waiting', 'uncertain', 'failed', 'missed'].includes(status) && <button className="btn small" disabled={busy} onClick={() => setConfirming(true)}>{t('It is online')}</button>}
+        {answerable && <button className="btn small" disabled={busy} onClick={() => setConfirming(true)}>{t('It is online')}</button>}
         {['waiting', 'uncertain'].includes(status) && <button className="btn small" disabled={busy} onClick={() => run('confirm', undefined, { posted: false })}>{t('It is not online')}</button>}
         {['failed', 'missed', 'cancelled'].includes(status) && <button className="btn small" disabled={busy} onClick={() => run('retry', store.state.pause ? t('It goes out when the pause ends') : t('Trying again'))}>{t('Post it now')}</button>}
         {['draft', 'queued', 'failed', 'missed', 'cancelled'].includes(status) && <button className="btn small" disabled={busy} title={t('Do everything except the last click and show a picture')} onClick={() => run('rehearse', t('Rehearsal started'))}>{t('Rehearse')}</button>}

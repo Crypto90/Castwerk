@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { fileAddress } from './installation'
 import { t } from './language'
-import { ProjectSelect } from './members'
+import { ProjectSelect, useProjectFilter } from './members'
 import { go } from './route'
 import { filesOf, useStore } from './store'
 import { seconds } from './time'
@@ -60,6 +60,9 @@ export function Tile({ item, onClick, pressed, children }: { item: Media; onClic
   return <button type="button" className="tile" style={{ padding: 0 }} aria-pressed={pressed} title={item.name} onClick={onClick}>{picture}{foot}{children}{pressed && <span className="round corner" style={{ background: 'var(--signal)' }}><Icon name="plus" /></span>}</button>
 }
 
+/** In place of a file that was deleted, or that this person may not see any more. */
+export const GoneTile = ({ children }: { children?: ReactNode }) => <div className="tile gone"><span>{t('Not there any more')}</span>{children}</div>
+
 /** The files somebody can use, of one project or of all. Those of a project that is not theirs are there because a post uses them. */
 export function useFiles(brand: number): Media[] {
   const { media, posts, file, may } = useStore()
@@ -86,7 +89,7 @@ export function OlderFiles() {
 /** Something to choose in a sheet. It starts with the files of this project. */
 export function Choices({ brand, kind, chosen, onChoose }: { brand: number; kind?: Kind; chosen?: number[]; onChoose: (id: number) => void }) {
   const { media } = useStore()
-  const [only, setOnly] = useState(() => (media.some((item) => item.brand_id === brand && (!kind || item.kind === kind)) ? brand : 0))
+  const [only, setOnly] = useProjectFilter((media.some((item) => item.brand_id === brand && (!kind || item.kind === kind)) ? brand : 0))
   const files = useFiles(only).filter((item) => !kind || item.kind === kind)
   return (
     <>

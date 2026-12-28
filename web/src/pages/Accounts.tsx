@@ -2,33 +2,38 @@ import { useId, useState, type FormEvent } from 'react'
 import { del, patch, post as send } from '../api'
 import { t, type Text } from '../language'
 import { BrowserScreen, PhoneForm, PhoneTag, usePhone } from '../Live'
+import { useOpened } from '../opened'
 import { useStore } from '../store'
 import { showMoment } from '../time'
 import type { Account, Brand, Method, Option, Options, Platform } from '../types'
 import { Badge, Empty, Field, Icon, OptionFields, Sheet } from '../ui'
 import { Checkup } from './Checkup'
+import { usePeople } from './People'
 
 const RISK = { low: ['Low risk', 'ok'], medium: ['Some risk', 'warn'], high: ['High risk', 'bad'] } as const
 const METHOD: Record<Method, Text> = { browser: 'You sign in through a browser window', token: 'Official and free, with a key you create', phone: 'Through your Android phone' }
 
 export function Accounts() {
   const store = useStore()
-  const [adding, setAdding] = useState(false)
-  const [editing, setEditing] = useState(0)
-  const [window, setWindow] = useState(0)
-  const [phone, setPhone] = useState(0)
-  const edited = store.account(editing)
-  const shown = store.account(window)
-  const called = store.account(phone)
-
   const mine = store.brands.filter((brand) => store.may(brand.id, 'manager'))
   const windows = store.me.owner || !!store.state.locked // the same rule as in the server
+  const useSheet = (allowed: (account: Account) => boolean) => useOpened<Account>(
+    ({ id }) => {
+      const account = store.account(id)
+      return account && allowed(account) ? account : undefined
+    },
+    (opened) => allowed(opened) && t('“{name}” was removed or moved to another project.', { name: opened.label }),
+  )
+  const managed = (account: Account) => store.may(account.brand_id, 'manager')
+  const [edited, edit] = useSheet(managed)
+  const [shown, show] = useSheet((account) => windows && managed(account))
+  const [called, call] = useSheet(() => store.me.owner)
   const open = async (account: Account) => {
-    if (await store.act(() => send(`/accounts/${account.id}/window`))) setWindow(account.id)
+    if (await store.act(() => send(`/accounts/${account.id}/window`))) show(account)
   }
   return (
     <>
-      <div className="top"><h1>{t('Accounts')}</h1>{mine.length > 0 && <button className="btn main-action" onClick={() => setAdding(true)}><Icon name="plus" />{t('Add account')}</button>}</div>
+      <div className="top"><h1>{t('Accounts')}</h1>{mine.length > 0 && <AddAccount brands={mine} windows={windows} onSignIn={open} />}</div>
       {!store.accounts.length && <Empty title={t('No accounts yet')}><p>{mine.length ? t('Add as many as you like, also several of the same platform. Every account gets its own separate browser, so they never mix.') : t('A manager of your project connects them. Then you can write posts for them.')}</p></Empty>}
       {!windows && store.accounts.some((account) => store.may(account.brand_id, 'manager') && store.platform(account.platform)?.method === 'browser') && (
         <p className="note">{t('Only the owner can open the windows of accounts and sign in there, because this Castwerk does not run in its container.')}</p>
@@ -42,21 +47,14 @@ export function Accounts() {
             <h2 className="brandline"><span className="swatch" style={{ background: brand.color }} />{brand.name}</h2>
             {!mine.includes(brand) && <p className="small muted">{t('A manager of this project connects its accounts.')}</p>}
             <div className="grid">
-              {accounts.map((account) => <AccountCard key={account.id} account={account} manager={mine.includes(brand)} onOpen={windows ? () => open(account) : undefined} onEdit={() => setEditing(account.id)} onPhone={store.me.owner ? () => setPhone(account.id) : undefined} />)}
+              {accounts.map((account) => <AccountCard key={account.id} account={account} manager={mine.includes(brand)} onOpen={windows ? () => open(account) : undefined} onEdit={() => edit(account)} onPhone={store.me.owner ? () => call(account) : undefined} />)}
             </div>
           </section>
         )
       })}
-      {adding && <AddSheet brands={mine} windows={windows} onClose={() => setAdding(false)} onAdded={(account, platform) => { setAdding(false); if (platform.method === 'browser' && windows) open(account) }} />}
-      {edited && <EditSheet account={edited} brands={mine} onClose={() => setEditing(0)} />}
-      {shown && <WindowSheet account={shown} onClose={() => setWindow(0)} />}
-      {called && (
-        <Sheet title={t('Phone of {name}', { name: called.label })} wide={560} onClose={() => setPhone(0)}>
-          <p className="small muted">{t('The app on the phone posts with the account that is signed in there. For several accounts of one platform, connect a phone or emulator for each of them.')}</p>
-          {store.state.names && !store.brand(called.brand_id)?.phone && <p className="small muted">{t('If others work in this project, it only uses the phone from the settings when you allow it, under “Project” in the settings.')}</p>}
-          <PhoneForm accountId={called.id} onChange={() => store.reload('accounts')} />
-        </Sheet>
-      )}
+      {edited && <EditSheet account={edited} brands={mine} onClose={() => edit()} />}
+      {shown && <WindowSheet account={shown} onClose={() => show()} />}
+      {called && <PhoneSheet account={called} onClose={() => call()} />}
     </>
   )
 }
@@ -90,6 +88,7 @@ function AccountCard({ account, manager, onOpen, onEdit, onPhone }: { account: A
         <button className="btn small quiet" disabled={busy || account.window} onClick={check}>{t('Check')}</button>
         <button className="btn small quiet" onClick={onEdit}>{t('Settings')}</button>
       </div>}
+      {manager && !onPhone && platform?.method === 'phone' && !connected && <p className="small muted">{t('Posts to it go through an Android phone. The owner of this Castwerk connects one.')}</p>}
       {account.checked_at && <p className="small muted">{t('Checked {when}', { when: showMoment(account.checked_at, store.settings.timezone) })}</p>}
     </article>
   )
@@ -119,6 +118,20 @@ function WindowSheet({ account, onClose }: { account: Account; onClose: () => vo
   )
 }
 
+function PhoneSheet({ account, onClose }: { account: Account; onClose: () => void }) {
+  const store = useStore()
+  const shared = usePeople()?.some((person) => person.projects[account.brand_id])
+  return (
+    <Sheet title={t('Phone of {name}', { name: account.label })} wide={560} onClose={onClose}>
+      <p className="small muted">{t('The app on the phone posts with the account that is signed in there. For several accounts of one platform, connect a phone or emulator for each of them.')}</p>
+      {shared && !store.brand(account.brand_id)?.phone && (
+        <p className="small muted">{t('Others work in this project too. So it only uses the phone from the settings when you allow it under “Name and posting times”.')} <a href={`#/settings/${account.brand_id}`}>{t('Open the settings of the project')}</a></p>
+      )}
+      <PhoneForm accountId={account.id} onChange={() => store.reload('accounts')} />
+    </Sheet>
+  )
+}
+
 const MODE = (platform: Platform): Option => ({
   key: 'mode', label: t('How posts are sent'), kind: 'select', help: t('With “I press the button”, Castwerk tells you when it is time. One click fills in the post, and you send it.'), default: '', required: false, max_length: 0, min_items: 0, max_items: 0,
   choices: [
@@ -144,11 +157,22 @@ const ProjectField = ({ brands, value, onChange }: { brands: Brand[]; value: num
   <Field label={t('Project')}>{(id) => <select id={id} className="input" value={value} onChange={(e) => onChange(Number(e.target.value))}>{brands.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}</Field>
 )
 
+function AddAccount({ brands, windows, onSignIn }: { brands: Brand[]; windows: boolean; onSignIn: (account: Account) => void }) {
+  const [adding, setAdding] = useState(false)
+  return (
+    <>
+      <button className="btn main-action" onClick={() => setAdding(true)}><Icon name="plus" />{t('Add account')}</button>
+      {adding && <AddSheet brands={brands} windows={windows} onClose={() => setAdding(false)} onAdded={(account, platform) => { setAdding(false); if (platform.method === 'browser' && windows) onSignIn(account) }} />}
+    </>
+  )
+}
+
 function AddSheet({ brands, windows, onClose, onAdded }: { brands: Brand[]; windows: boolean; onClose: () => void; onAdded: (account: Account, platform: Platform) => void }) {
   const store = useStore()
   const [platform, setPlatform] = useState<Platform | null>(null)
   const [label, setLabel] = useState('')
-  const [brand, setBrand] = useState(brands[0].id)
+  const [chosen, setChosen] = useState(brands[0].id)
+  const brand = (brands.find(({ id }) => id === chosen) ?? brands[0]).id // the chosen one may be taken away meanwhile
   const [secrets, setSecrets] = useState<Options>({})
   const [options, setOptions] = useState<Options>({})
   const [busy, setBusy] = useState(false)
@@ -182,7 +206,7 @@ function AddSheet({ brands, windows, onClose, onAdded }: { brands: Brand[]; wind
       <div className="stack tight"><div className="row wrap"><span className={`tag ${tone}`}>{t(risk)}</span><span className="small muted">{t(METHOD[platform.method])}</span></div><p className="small">{platform.risk_note}</p></div>
       <div className="side-by-side">
         <Field label={t('Name')} help={t('Only shown in Castwerk')} required>{(field) => <input id={field} className="input" autoFocus maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} placeholder={t('My {name}', { name: platform.name })} />}</Field>
-        {brands.length > 1 && <ProjectField brands={brands} value={brand} onChange={setBrand} />}
+        {(brands.length > 1 || brand !== chosen) && <ProjectField brands={brands} value={brand} onChange={setChosen} />}
       </div>
       {platform.setup_help && <p className="note pre">{platform.setup_help}</p>}
       <OptionFields options={platform.credentials} values={secrets} onChange={setSecrets} secret />
@@ -200,10 +224,12 @@ const PhoneHint = () => {
 function EditSheet({ account, brands, onClose }: { account: Account; brands: Brand[]; onClose: () => void }) {
   const store = useStore()
   const platform = store.platform(account.platform)!
-  const [label, setLabel] = useState(account.label)
-  const [brand, setBrand] = useState(account.brand_id)
-  const [options, setOptions] = useState<Options>(account.options)
+  const [changed, setChanged] = useState<Partial<Account>>({}) // the rest follows what somebody else may change meanwhile
   const [secrets, setSecrets] = useState<Options>({})
+  const { label, options } = { ...account, ...changed }
+  const brand = brands.find(({ id }) => id === changed.brand_id)?.id ?? account.brand_id
+  const change = (values: Partial<Account>) => setChanged({ ...changed, ...values })
+  const setOptions = (options: Options) => change({ options })
   const form = useId()
   const save = async (event: FormEvent) => {
     event.preventDefault()
@@ -221,8 +247,8 @@ function EditSheet({ account, brands, onClose }: { account: Account; brands: Bra
     }>
       <form id={form} className="stack" style={{ gap: 16 }} onSubmit={save}>
         <div className="side-by-side">
-          <Field label={t('Name')}>{(field) => <input id={field} className="input" maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />}</Field>
-          {brands.length > 1 && <ProjectField brands={brands} value={brand} onChange={setBrand} />}
+          <Field label={t('Name')}>{(field) => <input id={field} className="input" maxLength={80} value={label} onChange={(e) => change({ label: e.target.value })} />}</Field>
+          {brands.length > 1 && <ProjectField brands={brands} value={brand} onChange={(brand_id) => change({ brand_id })} />}
         </div>
         <OptionFields options={[MODE(platform)]} values={options} onChange={setOptions} />
         <div className="side-by-side">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { put } from './api'
 import { t, type Text } from './language'
 import { NoProject } from './members'
@@ -12,17 +12,41 @@ import { Library } from './pages/Library'
 import { Planner, openWork } from './pages/Planner'
 import { PostSheet } from './pages/PostSheet'
 import { SettingsPage } from './pages/Settings'
+import type { Account } from './types'
 
 const PAGES: [string, Text, IconName][] = [
   ['plan', 'Planner', 'plan'], ['compose', 'New post', 'write'], ['media', 'Media', 'media'], ['accounts', 'Accounts', 'people'], ['settings', 'Settings', 'gear'],
 ]
 
+/** Somebody else can take away a role or a project at any moment. What was open for it closes then, and this says why. */
+function useLosses() {
+  const { me, brands, say } = useStore()
+  const before = useRef({ me, brands })
+  useEffect(() => {
+    const old = before.current
+    before.current = { me, brands }
+    if (old.me.owner && !me.owner) return say(t('You are not an owner any more.'), true)
+    for (const { id, name } of old.brands) {
+      if (!brands.some((brand) => brand.id === id)) {
+        if (me.owner || me.projects[id]) say(t('The project “{name}” was deleted.', { name }))
+        else say(t('You are not in the project “{name}” any more.', { name }), true)
+      } else if (old.me.projects[id] === 'manager' && me.projects[id] === 'editor') say(t('You are an editor in “{name}” now. A manager looks after its accounts and settings.', { name }), true)
+    }
+  }, [me, brands, say])
+}
+
 export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   const store = useStore()
   const { page, id, query } = useRoute()
   const running = store.posts.flatMap((post) => post.targets).filter((target) => target.status === 'running')
-  const waiting = useMemo(() => openWork(store.posts).length, [store.posts])
-  const needLogin = store.accounts.filter((account) => account.status === 'needs_login' && store.may(account.brand_id, 'manager')).length
+  const waiting = useMemo(() => openWork(store.posts, store.account).length, [store.posts, store.accounts])
+  // The phone belongs to the owner, and a manager gets no window where it is not closed off.
+  const connects = ({ brand_id, platform }: Account) => {
+    const method = store.platform(platform)?.method
+    return store.me.owner || (store.may(brand_id, 'manager') && (method === 'token' || (method === 'browser' && !!store.state.locked)))
+  }
+  const needLogin = store.accounts.filter((account) => account.status === 'needs_login' && connects(account)).length
+  useLosses()
   const lost = !store.brands.length // not in any project, so there is nothing to see
   const now = useNow()
   const shown = page === 'post' ? 'plan' : page === 'design' ? 'media' : page

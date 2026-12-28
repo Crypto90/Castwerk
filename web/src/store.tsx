@@ -28,6 +28,8 @@ type Store = Data & {
   account: (id: number) => Account | undefined
   brand: (id: number) => Brand | undefined
   file: (id: number) => Media | undefined
+  /** Whether a file was deleted, or belongs to a project of others and to no post of this person. Until that is known, it is neither here nor gone. */
+  gone: (file: number) => boolean
   me: Me
   /** Whether this person has at least this role in a project. The server decides, this only hides what it would refuse. */
   may: (brand: number | null | undefined, role?: Role) => boolean
@@ -42,7 +44,8 @@ const PATHS: Record<Kind, string> = {
   platforms: '/platforms', brands: '/brands', accounts: '/accounts', posts: '/posts', media: '/media', settings: '/settings', state: '/state',
 }
 const RELOADS: Record<string, Kind[]> = {
-  brands: ['brands'], accounts: ['accounts'], posts: ['posts'], target: ['posts', 'accounts'], media: ['media'], settings: ['settings', 'state'],
+  brands: ['brands', 'posts', 'media'], // the posts of a deleted project are gone as well
+  accounts: ['accounts'], posts: ['posts'], target: ['posts', 'accounts'], media: ['media'], settings: ['settings', 'state'],
   people: ['state', 'brands', 'accounts', 'posts', 'media'], // somebody may have joined a project, or left it
 }
 const PAGE = 500
@@ -74,6 +77,7 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
   const pages = useRef(1)
   const [wanted, setWanted] = useState<number[]>([])
   const [extra, setExtra] = useState<Media[]>([])
+  const [searched, setSearched] = useState<number[]>([])
   const listeners = useRef(new Set<(event: LiveEvent) => void>())
   const counter = useRef(0)
 
@@ -174,7 +178,11 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
     const missing = [...new Set([...data.posts.flatMap(filesOf), ...wanted])].filter((id) => !known.has(id))
     const parts = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, index * 100 + 100))
     let current = true
-    Promise.all(parts.map((ids) => get<Media[]>(`${PATHS.media}?ids=${ids.join(',')}`))).then((found) => current && setExtra(found.flat()), () => {})
+    Promise.all(parts.map((ids) => get<Media[]>(`${PATHS.media}?ids=${ids.join(',')}`))).then((found) => {
+      if (!current) return
+      setExtra(found.flat())
+      setSearched(missing)
+    }, () => {})
     return () => { current = false }
   }, [data.posts, data.media, complete, wanted])
 
@@ -194,8 +202,9 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
       account: (id: number) => accounts.get(id),
       brand: (id: number) => brands.get(id),
       file: (id: number) => media.get(id),
+      gone: (id: number) => !media.has(id) && (!!complete || searched.includes(id)),
     } satisfies Store
-  }, [data, extra, reload, say, act, onEvent, toasts, offline, loadOlder, want])
+  }, [data, extra, complete, searched, reload, say, act, onEvent, toasts, offline, loadOlder, want])
 
   return value ? <Context.Provider value={value}>{children}</Context.Provider> : <>{waiting}</>
 }

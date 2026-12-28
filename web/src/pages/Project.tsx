@@ -10,20 +10,18 @@ import { GoingLive } from './GoingLive'
 
 /** The settings of one project. `shared`: somebody else works in it, which only the owner gets to know. */
 export function ProjectSettings({ brand, shared }: { brand: Brand; shared: boolean }) {
-  const { may } = useStore()
-  if (!may(brand.id, 'manager')) return (
-    <>
-      <TextBlocks brand={brand} />
-      <p className="small muted">{t('A manager of this project looks after its name, posting times, messages and the start of the stream.')}</p>
-    </>
-  )
+  const manager = useStore().may(brand.id, 'manager')
   return (
     <>
-      <Basics brand={brand} shared={shared} />
+      {manager && <Basics brand={brand} shared={shared} />}
       <TextBlocks brand={brand} />
-      <Messages brand={brand} />
-      <GoingLive brand={brand.id} />
-      <Keys brand={brand} />
+      {manager ? (
+        <>
+          <Messages brand={brand} />
+          <GoingLive brand={brand.id} />
+          <Keys brand={brand} />
+        </>
+      ) : <p className="small muted">{t('A manager of this project looks after its name, posting times, messages and the start of the stream.')}</p>}
     </>
   )
 }
@@ -53,7 +51,7 @@ function Basics({ brand, shared }: { brand: Brand; shared: boolean }) {
       setChanged({})
     }, t('Saved'))
   }
-  const remove = () => confirm(t('Delete the project {name}?', { name: brand.name })) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') }, t('Project deleted'))
+  const remove = () => confirm(t('Delete the project {name}?', { name: brand.name })) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') })
   return (
     <form className="panel stack" onSubmit={save}>
       <h2>{t('Name and posting times')}</h2>

@@ -782,7 +782,7 @@ async def test_a_photo_and_what_happens_when_it_is_deleted(config, interface, sa
         for _ in range(2):  # it does not count as a change of the user
             await leave(page)
             await page.goto("/#/design/2")
-            await expect(page.get_by_text("The picture in the background was deleted.")).to_be_visible()
+            await expect(page.get_by_text("The picture in the background is not there any more.")).to_be_visible()
             await expect(page.get_by_label("Text", exact=True)).to_have_value("Hallo")
             await expect(page.get_by_text("you have not saved yet")).to_have_count(0)
             await expect(page.get_by_role("button", name="Start over")).to_have_count(0)

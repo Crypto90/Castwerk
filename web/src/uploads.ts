@@ -1,4 +1,5 @@
 import { ApiError, upload } from './api'
+import { t } from './language'
 import { shared } from './shared'
 import type { Media } from './types'
 
@@ -38,6 +39,14 @@ export function cancel(post: string, pick?: string) {
   if (gone.some((item) => item.id === running?.id)) running?.stop.abort()
 }
 
+/** The post belongs to another project now, so what is not there yet goes into that one. A file that is half way starts again. */
+export function redirect(post: string, brand: number) {
+  const wrong = (item: Upload) => item.post === post && item.brand !== brand && !item.done
+  const half = queue.get().some((item) => wrong(item) && item.id === running?.id)
+  queue.set(queue.get().map((item) => (wrong(item) ? { ...item, id: ++counter, brand, share: 0 } : item)))
+  if (half) running?.stop.abort()
+}
+
 export function add(files: File[], brand: number, post: string, pick: string, helpers: Helpers) {
   queue.set([...queue.get(), ...files.map((source) => ({ id: ++counter, brand, post, pick, source, share: 0 }))])
   if (!running) work(helpers)
@@ -62,7 +71,8 @@ async function work({ say, reload }: Helpers) {
       else forget([next])
     } catch (error) {
       if (!stop.signal.aborted && error instanceof ApiError && error.status === 401) break // goes on after the next sign-in
-      if (!stop.signal.aborted) say((error as Error).message, true)
+      const lost = error instanceof ApiError && error.status === 404
+      if (!stop.signal.aborted) say(lost ? t('{name} was not uploaded, you are not in its project any more.', { name: source.name }) : (error as Error).message, true)
       forget([next])
     }
   }

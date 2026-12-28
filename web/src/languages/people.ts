@@ -25,7 +25,8 @@ export const people = {
   'No access': 'Kein Zugriff',
   'From now on, somebody else works in this project. So its posts do not go out through the phone from the settings any more, unless you allow it.': 'Ab jetzt arbeitet noch jemand in diesem Projekt. Die Beiträge gehen deshalb nicht mehr über das Handy aus den Einstellungen raus, außer du erlaubst es.',
   'May use the phone from the settings': 'Darf das Handy aus den Einstellungen nutzen',
-  'If others work in this project, it only uses the phone from the settings when you allow it, under “Project” in the settings.': 'Arbeiten auch andere in diesem Projekt, nutzt es das Handy aus den Einstellungen nur, wenn du es erlaubst: in den Einstellungen unter „Projekt“.',
+  'Others work in this project too. So it only uses the phone from the settings when you allow it under “Name and posting times”.': 'In diesem Projekt arbeiten auch andere. Deshalb nutzt es das Handy aus den Einstellungen nur, wenn du es unter „Name und Postzeiten“ erlaubst.',
+  'Open the settings of the project': 'Einstellungen des Projekts öffnen',
   'Others work in this project. They could post with every account that is signed in on the phone.': 'In diesem Projekt arbeiten auch andere. Sie könnten mit jedem Konto posten, das auf dem Handy angemeldet ist.',
   'Without a project they can sign in, but see nothing yet.': 'Ohne Projekt kann die Person sich anmelden, sieht aber noch nichts.',
   'May do everything in every project, invite and remove people, and make a backup with all accounts in it.': 'Darf in jedem Projekt alles, lädt Leute ein, entfernt sie und kann eine Sicherung mit allen Konten machen.',
@@ -55,6 +56,14 @@ export const people = {
   'Stay signed in as {name}': 'Als {name} angemeldet bleiben',
   'To the sign-in page': 'Zur Anmeldung',
   'Forgotten? The owner of this Castwerk can give you a new link.': 'Vergessen? Der Admin dieses Castwerks kann dir einen neuen Link geben.',
+
+  // somebody else has changed something while a page was open
+  'You are not an owner any more.': 'Du bist kein Admin mehr.',
+  'You are an editor in “{name}” now. A manager looks after its accounts and settings.': 'In „{name}“ gehörst du jetzt zur Redaktion. Um Konten und Einstellungen kümmert sich die Projektleitung.',
+  'You are not in the project “{name}” any more.': 'Du bist nicht mehr im Projekt „{name}“.',
+  'The project “{name}” was deleted.': 'Das Projekt „{name}“ wurde gelöscht.',
+  '“{name}” was removed or moved to another project.': '„{name}“ wurde entfernt oder in ein anderes Projekt verschoben.',
+  '“{name}” was removed meanwhile.': '„{name}“ wurde inzwischen entfernt.',
 
   // what somebody else has to do
   'Nothing goes out until the owner of this Castwerk ends the pause.': 'Es geht nichts raus, bis der Admin dieses Castwerks die Pause beendet.',

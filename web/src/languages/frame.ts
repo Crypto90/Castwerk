@@ -181,7 +181,6 @@ export const frame = {
   'Delete the project': 'Projekt löschen',
   'Delete the project {name}?': 'Projekt „{name}“ löschen?',
   'To delete this project, first remove its accounts or move them to another one.': 'Wenn du dieses Projekt löschen willst, entferne zuerst seine Konten oder verschiebe sie in ein anderes.',
-  'Project deleted': 'Projekt gelöscht',
   'Project added': 'Projekt hinzugefügt',
   'New project': 'Neues Projekt',
   'Name and posting times': 'Name und Postzeiten',

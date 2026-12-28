@@ -7,6 +7,7 @@ export const pages = {
   'Every two weeks': 'Alle zwei Wochen',
   'Every month': 'Jeden Monat',
   'This post no longer exists': 'Diesen Beitrag gibt es nicht mehr',
+  'It was deleted, or moved to a project that you are not in.': 'Er wurde gelöscht oder in ein Projekt verschoben, in dem du nicht bist.',
   'Back to the planner': 'Zurück zum Planer',
   'Add an account first': 'Füge zuerst ein Konto hinzu',
   'A post needs at least one place to go.': 'Ein Beitrag braucht mindestens ein Konto, auf dem er erscheint.',
@@ -45,6 +46,11 @@ export const pages = {
   'This project has no accounts yet.': 'Dieses Projekt hat noch keine Konten.',
   'Add one': 'Konto hinzufügen',
   'This post also goes to an account of a project that you are not in. If you save it here, it does not go there any more.': 'Dieser Beitrag geht auch an ein Konto aus einem Projekt, in dem du nicht bist. Wenn du ihn hier speicherst, geht er dort nicht mehr raus.',
+  'An account that you chose was removed, or moved to a project that you are not in. The post does not go there.': 'Ein Konto, das du ausgewählt hast, wurde entfernt oder in ein Projekt verschoben, in dem du nicht bist. Dort erscheint der Beitrag nicht.',
+  'This post was deleted, or moved to a project that you are not in. What you have written is still here, and saving it makes a new post.': 'Dieser Beitrag wurde gelöscht oder in ein Projekt verschoben, in dem du nicht bist. Was du geschrieben hast, ist noch da. Wenn du es speicherst, wird daraus ein neuer Beitrag.',
+  'This post has lost its project': 'Dieser Beitrag hat kein Projekt mehr',
+  'It was deleted, or you are not in it any more. What you have written is still here.': 'Es wurde gelöscht, oder du bist nicht mehr darin. Was du geschrieben hast, ist noch da.',
+  'Go on in {brand}': 'In {brand} weitermachen',
   'Details per account': 'Angaben je Konto',
   'Needs a fix': 'Da passt etwas nicht',
   'Fine': 'Alles in Ordnung',
@@ -98,6 +104,11 @@ export const pages = {
 
   // files and their descriptions
   'Remove {name}': '{name} entfernen',
+  'Remove this file': 'Diese Datei entfernen',
+  'Not there any more': 'Nicht mehr da',
+  'a file of this post is not there any more, take it out': 'eine Datei dieses Beitrags ist nicht mehr da, nimm sie heraus',
+  'Everybody in the project {brand} can see these files too: {files}': 'Diese Dateien sehen auch alle im Projekt {brand}: {files}',
+  '{name} was not uploaded, you are not in its project any more.': '{name} wurde nicht hochgeladen, du bist nicht mehr in dem Projekt.',
   'Move left': 'Nach links verschieben',
   'Move right': 'Nach rechts verschieben',
   'Description for people who cannot see the picture': 'Bildbeschreibung für alle, die das Bild nicht sehen können',
@@ -194,7 +205,7 @@ export const pages = {
 
   // one post
   'Post': 'Beitrag',
-  'It was deleted, or it is over and older than the last 500 posts.': 'Er wurde gelöscht, oder er ist erledigt und älter als die letzten 500 Beiträge.',
+  'It was deleted, moved to a project that you are not in, or it is over and older than the last 500 posts.': 'Er wurde gelöscht, in ein Projekt verschoben, in dem du nicht bist, oder er ist erledigt und älter als die letzten 500 Beiträge.',
   'Copied as a draft': 'Als Entwurf kopiert',
   'Remove this post from Castwerk? What is already online stays online.': 'Diesen Beitrag aus Castwerk entfernen? Was schon online ist, bleibt online.',
   'Delete this post?': 'Diesen Beitrag löschen?',

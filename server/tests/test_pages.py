@@ -4,11 +4,13 @@
 There are two projects, “Stream” (1) and “Studio” (2). Nothing that somebody can press here may be refused by the server.
 """
 
+import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from playwright.async_api import expect
 from test_api import sign_in
@@ -16,7 +18,7 @@ from test_design import interface, packages, save, saved  # noqa: F401
 from test_design import opened as browser
 
 from castwerk import clock
-from castwerk.app import COOKIE
+from castwerk.app import COOKIE, Sessions
 from castwerk.browser import Browsers
 
 # Besides the owner, whose page is open at first
@@ -36,8 +38,11 @@ async def office(config, interface, *names: str, **options):
         db, stamp = page.db, clock.iso(clock.now())
         db.update("brands", 1, name="Stream")
         db.insert("brands", name="Studio", color="#12936a", created_at=stamp)
-        cookies = {name: sign_in(db, name, False, PEOPLE[name]) for name in names}
-        refused = []
+        cookies = {"Owner": Sessions(db).create(1)} | {name: sign_in(db, name, False, PEOPLE[name]) for name in names}
+        refused, asked = [], set()
+        page.on("request", lambda request: any(part in request.url for part in ("/api/events", "/api/media?name=")) or asked.add(request))
+        for end in ("requestfinished", "requestfailed"):
+            page.on(end, asked.discard)
         page.on("response", lambda reply: reply.status >= 400 and refused.append((reply.request.method, reply.url, reply.status)))
 
         def account(platform: str, brand: int = 1, **more) -> int:
@@ -60,12 +65,25 @@ async def office(config, interface, *names: str, **options):
             await page.goto("about:blank")
             await page.context.add_cookies([{"name": COOKIE, "value": cookies[name], "url": "http://127.0.0.1"}])
 
+        async def ask(method: str, path: str, body: dict | None = None) -> dict:
+            """The owner does something somewhere else, while the page is open and has the answers to what it asked before."""
+            while asked:
+                await asyncio.sleep(0.02)
+            base = page.url.split("/#")[0]
+            async with httpx.AsyncClient(base_url=f"{base}/api", headers={"X-Castwerk": "1"}, cookies={COOKIE: cookies["Owner"]}, trust_env=False) as owner:
+                reply = await owner.request(method, path, json=body)
+                assert reply.status_code == 200, reply.text
+                return reply.json()
+
+        async def give(name: str, projects: dict) -> None:
+            await ask("PUT", f"/people/{db.one('SELECT id FROM users WHERE name=?', name)['id']}", {"name": name, "projects": projects})
+
         async def picture(route) -> None:
             """What `file` makes exists only in the database, and an empty place is no refusal."""
             await (route.fulfill(content_type="image/png", body=b"") if route.request.method == "GET" else route.continue_())
 
         await page.route("**/api/media/*/*", picture)
-        yield SimpleNamespace(page=page, db=db, account=account, post=post, file=file, be=be, refused=refused)
+        yield SimpleNamespace(page=page, db=db, account=account, post=post, file=file, be=be, ask=ask, give=give, refused=refused)
         assert refused == []
 
 
@@ -448,8 +466,7 @@ async def test_who_finishes_a_post(config, interface, monkeypatch, name, closed_
         page = at.page
         accounts = at.account("x"), at.account("twitch")
         number = at.post((accounts[0], "post", "waiting", {}), (accounts[1], "story", "waiting", {}), status="scheduled", scheduled_at=clock.iso(clock.now()))
-        if name != "Owner":
-            await at.be(name)
+        await at.be(name)
         await page.goto(f"/#/post/{number}")
         rows = page.get_by_role("dialog").locator(".target")
         await expect(rows).to_have_count(2)
@@ -485,8 +502,6 @@ async def test_an_account_of_another_project_in_a_post(config, interface):
         moved, x = at.account("bluesky", 2), at.account("x")
         number = at.post((moved, "post", "failed", {}), (x, "post", "failed", {}), status="scheduled", scheduled_at=clock.iso(clock.now()))
         await at.be("Ellie")
-        await page.goto("/#/plan")
-        await expect(region(page, "Needs you").get_by_text("An account of another project:")).to_be_visible()
         await page.goto(f"/#/post/{number}")
         rows = page.get_by_role("dialog").locator(".target")
         await expect(rows.nth(0).locator(".grow")).to_have_text("An account of another project")
@@ -497,3 +512,463 @@ async def test_an_account_of_another_project_in_a_post(config, interface):
         await page.goto(f"/#/post/{number}")
         await expect(rows.nth(0)).to_contain_text("My bluesky")
         assert await buttons(rows.nth(0)).count() > 0
+
+
+# ---------------------------------------------------------------- what others do while a page is open
+
+GONE = "Not there any more"
+NO_PROJECT = "This post has lost its project"
+NEW_POST = "saving it makes a new post"
+
+
+def text_of(page):
+    return page.get_by_label("Text", exact=True)
+
+
+async def changed_by_others(at, number: int, **more) -> None:
+    """Somebody else saves the post, with the same text and accounts unless `more` says something else."""
+    post = await at.ask("GET", f"/posts/{number}")
+    targets = [{key: target[key] for key in ("account_id", "post_type", "options")} for target in post["targets"]]
+    await at.ask("PUT", f"/posts/{number}", {"brand_id": post["brand_id"], "text": post["text"], "media": post["media"], "targets": targets, **more})
+
+
+async def test_a_file_that_this_person_may_not_see_any_more(config, interface):
+    """It was only there because the post used it. It has to show up, or nobody finds out why the post cannot be saved."""
+    async with office(config, interface, "Ellie") as at:
+        page, x = at.page, at.account("x")
+        flyer, own = at.file(2), at.file(1)
+        number = at.post((x, "post", "draft", {}), (at.account("bluesky"), "post", "draft", {"media": [flyer, own]}), media=[flyer])
+        await at.be("Ellie")
+        await page.goto(f"/#/compose/{number}")
+        content, details = region(page, "Content"), region(page, "Details per account")
+        await expect(content.locator(".tile img")).to_have_count(1)
+        await text_of(page).fill("Of Ellie")
+        await changed_by_others(at, number, media=[], targets=[{"account_id": x, "post_type": "post"}])
+        await page.get_by_role("button", name="Keep mine").click()
+        await expect(content.locator(".tile", has_text=GONE)).to_be_visible()
+        schedule, problem = page.get_by_role("button", name="Schedule"), "a file of this post is not there any more, take it out"
+        await expect(page.get_by_role("button", name=f"My x: {problem}")).to_be_visible()
+        await expect(schedule).to_be_disabled()
+        await content.get_by_role("button", name="Remove this file").click()
+        await expect(content.locator(".tile")).to_have_count(0)
+        await page.get_by_role("button", name=f"My bluesky: {problem}").click()
+        await expect(details.locator(".tile")).to_have_count(2)
+        await details.get_by_role("button", name="Remove this file").click()
+        await expect(schedule).to_be_enabled()
+        await page.get_by_role("button", name="Save as draft").click()
+        await expect(page.get_by_role("dialog")).to_be_visible()
+        assert at.db.one("SELECT media FROM posts")["media"] == []
+        assert [row["options"] for row in at.db.all("SELECT options FROM targets ORDER BY id")] == [{}, {"media": [own]}]
+
+
+async def test_a_file_that_was_deleted(config, interface):
+    """In a post, in what was only typed so far, and on the page of the file."""
+    async with office(config, interface) as at:
+        page, file = at.page, at.file(1, name="logo.png")
+        number = at.post((at.account("x"), "post", "draft", {}), media=[file])
+        await page.goto(f"/#/compose/{number}")
+        tile = region(page, "Content").locator(".tile")
+        await expect(tile.locator("img")).to_have_count(1)
+        await page.goto("/#/media")
+        await page.locator(".tile").click()
+        sheet = page.get_by_role("dialog")
+        await expect(sheet.get_by_role("button", name="Use in a new post")).to_be_visible()
+        await at.ask("DELETE", f"/media/{file}")
+        await expect(page.locator(".toast", has_text="“logo.png” was removed meanwhile.")).to_be_visible()
+        await expect(sheet).to_have_count(0)
+        await page.goto(f"/#/compose/{number}")
+        await expect(tile).to_have_text(GONE)
+        await expect(page.get_by_role("button", name="My x: a file of this post is not there any more, take it out")).to_be_visible()
+        await page.goto(f"/#/post/{number}")
+        await expect(sheet.locator(".tile")).to_have_text(GONE)
+        await expect(sheet.locator("img")).to_have_count(0)
+
+
+async def test_every_file_is_there_when_there_is_no_project_to_choose(config, interface):
+    """One whose project was deleted, and one of another project that a post uses. There is no choice of project to look for them with."""
+    async with office(config, interface, "Ellie") as at:
+        page, sheet = at.page, at.page.get_by_role("dialog")
+        x, lost, own, flyer = at.account("x"), at.file(2, name="lost.png"), at.file(1, name="own.png"), at.file(2, name="flyer.png")
+        at.post((x, "post", "draft", {}), media=[flyer])
+        names = lambda: sheet.locator(".tile").evaluate_all("(all) => all.map((tile) => tile.title)")  # noqa: E731
+        await at.be("Ellie")
+        await page.goto("/#/compose")
+        await page.get_by_role("button", name="From the library").click()
+        await expect(sheet.locator(".tile")).to_have_count(2)
+        assert await names() == ["flyer.png", "own.png"]
+        await at.ask("DELETE", f"/media/{own}")
+        await expect(sheet.locator(".tile")).to_have_count(1)
+        await sheet.get_by_role("button", name="Done").click()
+        await expect(page.get_by_role("button", name="From the library")).to_be_visible()  # the only one left is not of this project
+
+        await at.be("Owner")
+        at.file(1, name="new.png")
+        await page.goto("/#/compose")
+        await page.get_by_role("button", name="From the library").click()
+        await expect(sheet.locator(".tile")).to_have_count(1)  # there is a choice, and it starts with the project of the post
+        await at.ask("DELETE", "/brands/2")
+        await expect(sheet.locator(".tile")).to_have_count(3)
+        await expect(sheet.get_by_label("Project")).to_have_count(0)
+        assert at.db.one("SELECT brand_id FROM media WHERE id=?", lost) == {"brand_id": None}
+        await page.goto("/#/design")
+        await page.get_by_role("button", name="Choose a picture").click()
+        await expect(sheet.locator(".tile")).to_have_count(3)
+
+
+async def test_the_chosen_project_of_the_library_is_taken_away(config, interface):
+    async with office(config, interface, "Bo") as at:
+        page, tiles = at.page, at.page.locator(".tile")
+        at.file(1), at.file(1), at.file(2, name="studio.png")
+        third = at.db.insert("brands", name="Club", created_at="now")
+        await at.be("Bo")
+        for left in ({1: "editor", third: "editor"}, {1: "editor"}):
+            await page.goto("/#/media")
+            await at.give("Bo", left | {2: "manager"})
+            await page.reload()
+            await page.get_by_label("Project").select_option("Studio")
+            await expect(tiles).to_have_count(1)
+            await tiles.click()
+            await expect(page.get_by_role("dialog")).to_be_visible()
+            await at.give("Bo", left)
+            await expect(tiles).to_have_count(2)
+            await expect(page.get_by_role("dialog")).to_have_count(0)
+            await expect(page.locator(".toast")).to_have_text(["You are not in the project “Studio” any more."])  # one reason is enough
+            await expect(page.get_by_label("Project").locator("option:checked")).to_have_text(["All projects"] if third in left else [])
+
+
+async def test_a_picture_whose_project_is_taken_away(config, interface):
+    """What is on it stays, and somebody else gets to see it only after this person has read where it goes."""
+    async with office(config, interface, "Bo") as at:
+        page, note = at.page, at.page.get_by_text("What you save goes into the project Stream.")
+        await at.be("Bo")
+        await page.goto("/#/design?brand=2")
+        await page.get_by_label("Heading").fill("Of the studio")
+        await expect(page.get_by_label("Belongs to the project")).to_have_value("2")
+        await at.give("Bo", {1: "editor"})
+        await expect(note).to_be_visible()
+        await page.reload()
+        await expect(note).to_be_visible()
+        await expect(page.get_by_label("Heading")).to_have_value("Of the studio")
+        await save(page)
+        assert [file["brand_id"] for file in page.files()] == [1]
+        await expect(note).to_have_count(0)
+
+
+async def test_a_changed_picture_is_deleted_by_somebody_else(config, interface):
+    """And the one in its background. What was typed is still there, also after a reload."""
+    async with office(config, interface) as at:
+        page, heading = at.page, at.page.get_by_label("Heading")
+        behind = at.file(1)
+        design = at.file(1, design=json.dumps({"version": 1, "picture": behind, "texts": {"heading": "Before"}}))
+        await page.goto(f"/#/design/{design}")
+        await expect(heading).to_have_value("Before")
+        await expect(page.locator("img.behind")).to_have_count(1)
+        await heading.fill("After")
+        await at.ask("DELETE", f"/media/{behind}")
+        await expect(page.get_by_text("The picture in the background is not there any more.")).to_be_visible()
+        await expect(page.locator("img.behind")).to_have_count(0)
+        await at.ask("DELETE", f"/media/{design}")
+        await page.reload()
+        await expect(heading).to_have_value("After")
+        await save(page)
+        assert [json.loads(file["design"])["texts"]["heading"] for file in page.files()] == ["After"]
+        await page.goto(f"/#/design/{design}")
+        await expect(page.get_by_role("heading", name="This picture no longer exists")).to_be_visible()
+
+
+async def test_the_background_of_another_project(config, interface, samples):
+    """Whoever sees a picture may also change a word on it."""
+    async with office(config, interface, "Ellie") as at:
+        page = at.page
+        await page.unroute("**/api/media/*/*")
+        await page.goto("/#/media")
+        await page.get_by_label("Project").select_option("Studio")
+        await page.locator(".drop input[type=file]").set_input_files(samples / "wide.jpg")
+        await page.locator(".tile").click()
+        await page.get_by_role("button", name="Put text on it").click()
+        await page.get_by_label("Belongs to the project").select_option("Stream")
+        await page.get_by_label("Text", exact=True).fill("Hello")
+        await save(page)
+        await at.be("Ellie")
+        await page.goto("/#/design/2")
+        await expect(page.get_by_label("Text", exact=True)).to_have_value("Hello")
+        await expect(page.get_by_label("Part of the picture that is shown")).to_be_visible()
+        await expect(page.locator("img.behind")).to_have_count(1)
+        await expect(page.locator(".note")).to_have_count(0)
+        await page.get_by_label("Text", exact=True).fill("Goodbye")
+        await save(page)
+        assert [(file["brand_id"], json.loads(file["design"] or "{}").get("picture")) for file in page.files()] == [(2, None), (1, 1), (1, 1)]
+
+
+async def test_a_new_post_whose_project_is_taken_away(config, interface):
+    """It does not go to other people without a question."""
+    async with office(config, interface, "Bo") as at:
+        page, project = at.page, at.page.locator(".top").get_by_label("Project")
+        at.account("x"), at.account("bluesky", 2), at.file(2), at.db.insert("brands", name="Club", created_at="now")
+        await at.be("Bo")
+        await page.goto("/#/compose")
+        await project.select_option("Studio")
+        await at.give("Bo", {1: "editor", 3: "editor"})
+        await expect(project).to_have_value("1")  # nothing was written yet, so there is nothing to ask
+        await text_of(page).fill("For everybody")
+        await at.give("Bo", PEOPLE["Bo"] | {3: "editor"})
+        await expect(project.locator("option")).to_have_text(["Stream", "Studio", "Club"])
+        assert await project.input_value() == "1"
+
+        await project.select_option("Studio")
+        await text_of(page).fill("Internal news")
+        await page.get_by_role("button", name="Post or thread").click()
+        await page.get_by_role("button", name="From the library").click()
+        await page.get_by_role("dialog").locator(".tile").click()
+        await page.get_by_role("dialog").get_by_role("button", name="Done").click()
+        await at.give("Bo", {1: "editor", 3: "editor"})
+        await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()
+        await expect(page.get_by_text("Internal news")).to_be_visible()
+        assert await page.locator("main button").all_inner_texts() == ["Go on in Stream", "Go on in Club"]
+        await page.goto("/#/compose?day=2100-01-04&time=12:00&brand=1")  # a free posting time in the planner
+        await page.reload()
+        await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()
+        await at.give("Bo", PEOPLE["Bo"])
+        await expect(text_of(page)).to_have_value("Internal news")  # it was a mistake, and everything is as it was
+        await expect(project).to_have_value("2")
+        await expect(page.get_by_text("1 selected")).to_be_visible()
+
+        await page.get_by_role("button", name="From the library").click()
+        await at.give("Bo", {1: "editor"})
+        await page.get_by_role("button", name="Go on in Stream").click()
+        await expect(text_of(page)).to_have_value("Internal news")
+        await expect(page.get_by_role("dialog")).to_have_count(0)
+        await expect(places(page)).to_have_text(["XMy xX"])
+        await region(page, "Content").get_by_role("button", name="Remove this file").click()
+        await page.get_by_role("button", name="Save as draft").click()
+        await expect(page.get_by_role("dialog").get_by_text("Internal news")).to_be_visible()
+        assert at.db.one("SELECT brand_id, text, media FROM posts") == {"brand_id": 1, "text": "Internal news", "media": []}
+
+
+async def test_a_post_is_deleted_while_somebody_changes_it(config, interface):
+    """Or it moves to a project of others. What was typed becomes a new post, and nobody loses anything."""
+    async with office(config, interface, "Ellie") as at:
+        page, x = at.page, at.account("x")
+        gone = page.get_by_role("heading", name="This post no longer exists")
+        numbers = [at.post((x, "post", "draft", {})) for _ in range(4)]
+        await at.be("Ellie")
+        for number, reload in zip(numbers[:2], (False, True), strict=True):
+            await page.goto(f"/#/compose/{number}")
+            await text_of(page).fill(f"Of Ellie {number}")
+            await (at.ask("DELETE", f"/posts/{number}") if reload else changed_by_others(at, number, brand_id=2, targets=[]))
+            await expect(page.get_by_text(NEW_POST)).to_be_visible()
+            if reload:
+                await page.reload()
+                await expect(page.get_by_text(NEW_POST)).to_be_visible()
+            await expect(text_of(page)).to_have_value(f"Of Ellie {number}")
+            await expect(page.get_by_text("1 selected")).to_be_visible()
+            await page.get_by_role("button", name="Save as draft").click()
+            await expect(page.get_by_role("dialog").get_by_text(f"Of Ellie {number}")).to_be_visible()
+            assert at.db.one("SELECT id, brand_id, text FROM posts ORDER BY id DESC")["text"] == f"Of Ellie {number}"
+            await page.goto(f"/#/compose/{number}")
+            await expect(gone).to_be_visible()
+
+        await page.goto(f"/#/compose/{numbers[2]}")
+        await expect(text_of(page)).to_have_value("Hello")
+        await at.ask("DELETE", f"/posts/{numbers[2]}")
+        await expect(gone).to_be_visible()  # nothing was changed, so there is nothing to keep
+        assert at.db.one("SELECT COUNT(*) AS n FROM posts")["n"] == 4  # one is gone, one has moved, two are new, one is left
+
+        # Somebody else has changed it first, and what was typed waits for a decision.
+        await page.goto(f"/#/compose/{numbers[3]}")
+        await text_of(page).fill("Of Ellie, older")
+        await page.goto("/#/plan")
+        await changed_by_others(at, numbers[3], text="Newer")
+        await expect(page.locator(".line", has_text="Newer")).to_be_visible()
+        await page.goto(f"/#/compose/{numbers[3]}")
+        await expect(text_of(page)).to_have_value("Newer")
+        await at.ask("DELETE", f"/posts/{numbers[3]}")
+        await expect(page.get_by_text(NEW_POST)).to_be_visible()
+        await page.get_by_role("button", name="Use my changes instead").click()
+        await expect(text_of(page)).to_have_value("Of Ellie, older")
+
+
+async def test_a_post_that_shows_up_while_its_page_is_open(config, interface):
+    """Its content has to be there, or saving would empty it."""
+    async with office(config, interface, "Ellie") as at:
+        page = at.page
+        at.account("x")
+        number = at.post((at.account("bluesky", 2), "post", "draft", {}), brand_id=2, text="Of the studio")
+        await at.be("Ellie")
+        await page.goto(f"/#/compose/{number}")
+        await expect(page.get_by_role("heading", name="This post no longer exists")).to_be_visible()
+        await at.give("Ellie", {1: "editor", 2: "editor"})
+        await expect(text_of(page)).to_have_value("Of the studio")
+        await expect(page.get_by_text("1 selected")).to_be_visible()
+
+
+async def test_a_post_whose_project_is_taken_away_comes_back(config, interface):
+    async with office(config, interface, "Bo") as at:
+        page, number = at.page, at.post((at.account("bluesky", 2), "post", "draft", {}), brand_id=2)
+        await at.be("Bo")
+        await page.goto(f"/#/compose/{number}")
+        await text_of(page).fill("Of Bo")
+        await at.give("Bo", {1: "editor"})
+        await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()
+        await page.reload()
+        await expect(page.get_by_role("heading", name=NO_PROJECT)).to_be_visible()
+        await changed_by_others(at, number, text="Of the owner")
+        await at.give("Bo", {2: "editor"})
+        await expect(text_of(page)).to_have_value("Of Bo")
+        await page.get_by_role("button", name="Keep mine").click()  # or the server would say no, and nobody could do anything about it
+        await page.get_by_role("button", name="Save as draft").click()
+        await expect(page.get_by_role("dialog").get_by_text("Of Bo")).to_be_visible()
+        assert at.db.all("SELECT id, text FROM posts") == [{"id": number, "text": "Of Bo"}]
+
+        await page.goto(f"/#/compose/{number}")
+        await text_of(page).fill("Of Bo, elsewhere")
+        await at.give("Bo", {1: "editor"})
+        await page.get_by_role("button", name="Go on in Stream").click()
+        await expect(page.get_by_text(NEW_POST)).to_be_visible()
+        await page.get_by_role("button", name="Save as draft").click()
+        await expect(page.get_by_role("dialog").get_by_text("Of Bo, elsewhere")).to_be_visible()
+        assert at.db.all("SELECT brand_id, text FROM posts") == [{"brand_id": 2, "text": "Of Bo"}, {"brand_id": 1, "text": "Of Bo, elsewhere"}]
+
+
+@pytest.mark.parametrize("change", ["deleted", "moved"])
+async def test_an_account_of_a_new_post_is_lost(config, interface, change):
+    async with office(config, interface, "Ellie") as at:
+        page, note = at.page, at.page.get_by_text("An account that you chose was removed")
+        x, other = at.account("x"), at.account("bluesky")
+        take = lambda account: at.ask(*(("DELETE", f"/accounts/{account}") if change == "deleted" else ("PATCH", f"/accounts/{account}", {"brand_id": 2})))  # noqa: E731
+        await at.be("Ellie")
+        await page.goto("/#/compose")
+        await text_of(page).fill("Hello")
+        await page.get_by_role("button", name="Post or thread").nth(0).click()
+        await page.get_by_role("button", name="Post or thread").nth(1).click()
+        await expect(page.get_by_text("2 selected")).to_be_visible()
+        assert await note.count() == 0
+        await take(other)
+        await expect(note).to_be_visible()
+        await expect(page.get_by_text("1 selected")).to_be_visible()
+        await region(page, "Details per account").get_by_label("Different text here").check()
+        await expect(note).to_be_visible()
+        await take(x)
+        await expect(page.get_by_text("This project has no accounts yet.")).to_be_visible()
+        await expect(text_of(page)).to_have_value("Hello")  # what was written does not disappear behind “No accounts yet”
+        await page.get_by_role("button", name="Save as draft").click()
+        await expect(page.get_by_role("dialog").get_by_text("Hello")).to_be_visible()
+        await page.goto("/#/compose")
+        await expect(page.get_by_role("heading", name="No accounts yet")).to_be_visible()
+
+
+async def test_waiting_uploads_follow_the_post(config, interface, samples):
+    """Nothing gets into a project that the post has already left. The page says who can see the rest."""
+    async with office(config, interface, "Bo") as at:
+        page, go_on = at.page, asyncio.Event()
+        at.account("x"), at.account("bluesky", 2)
+        asked = []
+
+        async def slow(route):
+            asked.append(route.request.url)
+            if len(asked) > 1:
+                await go_on.wait()
+            await route.fallback()
+
+        await page.route("**/api/media?name=*", slow)
+        await at.be("Bo")
+        await page.goto("/#/compose")
+        project, content = page.locator(".top").get_by_label("Project"), region(page, "Content")
+        await expect(project).to_have_value("1")
+        await content.locator("input[type=file]").set_input_files([samples / name for name in ("wide.jpg", "tall.jpg", "square.png")])
+        await expect(content.locator(".tile")).to_have_count(1)
+        await expect(page.get_by_text("Uploading tall.jpg, then 1 more file")).to_be_visible()
+        visible = page.get_by_text("Everybody in the project Stream can see these files too: wide.jpg")
+        assert await visible.count() == 0
+        await project.select_option("Studio")
+        await expect(visible).to_be_visible()
+        go_on.set()
+        await expect(content.locator(".tile")).to_have_count(3)
+        assert [(file["name"], file["brand_id"]) for file in page.files()] == [("wide.jpg", 1), ("tall.jpg", 2), ("square.png", 2)]
+
+
+async def test_an_upload_into_a_project_that_was_taken_away(config, interface, samples):
+    async with office(config, interface, "Bo") as at:
+        page, go_on = at.page, asyncio.Event()
+
+        async def slow(route):
+            await go_on.wait()
+            await route.fallback()
+
+        await page.route("**/api/media?name=*", slow)
+        await at.be("Bo")
+        await page.goto("/#/media")
+        await page.get_by_label("Project").select_option("Studio")
+        await page.locator(".drop input[type=file]").set_input_files(samples / "wide.jpg")
+        await expect(page.get_by_text("Uploading wide.jpg")).to_be_visible()
+        await at.give("Bo", {1: "editor"})
+        await expect(page.get_by_label("Project")).to_have_count(0)
+        go_on.set()
+        await expect(page.locator(".toast", has_text="wide.jpg was not uploaded, you are not in its project any more.")).to_be_visible()
+        assert page.files() == [] and at.refused.pop()[2] == 404 and at.refused == []
+
+
+async def test_only_what_somebody_can_do_something_about_needs_them(config, interface):
+    """Neither the list nor the number next to “Planner” counts an account that is in a project of others now."""
+    async with office(config, interface, "Ellie", "Bo") as at:
+        page, needs = at.page, region(at.page, "Needs you").get_by_role("listitem")
+        x, moved = at.account("x"), at.account("bluesky")
+        for status in ("waiting", "failed", "missed", "uncertain"):
+            at.post((moved, "post", status, {}), status="scheduled", scheduled_at=clock.iso(clock.now()))
+        at.post((x, "post", "failed", {}), (moved, "post", "failed", {}), status="scheduled", scheduled_at=clock.iso(clock.now()), text="Both")
+        await at.be("Ellie")
+        await page.goto("/#/plan")
+        await expect(needs).to_have_count(6)
+        await expect(page).to_have_title("(6) Planner · Castwerk")
+        await at.ask("PATCH", f"/accounts/{moved}", {"brand_id": 2})
+        await expect(needs).to_have_count(1)
+        await expect(needs).to_contain_text("My x")
+        await expect(page).to_have_title("(1) Planner · Castwerk")
+        await at.be("Bo")
+        await page.goto("/#/plan")
+        await expect(needs).to_have_count(6)
+
+
+async def test_the_window_closes_with_the_role(config, interface, monkeypatch):
+    async with office(config, interface, "Max") as at:
+        page, x = at.page, at.account("x")
+        monkeypatch.setattr(Browsers, "sessions", {}, raising=False)
+        number = at.post((x, "post", "waiting", {}), (at.account("bluesky"), "post", "waiting", {}), status="scheduled", scheduled_at=clock.iso(clock.now()))
+
+        async def with_window(route):
+            reply = await route.fetch()
+            await route.fulfill(json=[{**account, "window": True} for account in await reply.json()])
+
+        await page.route("**/api/accounts", with_window)
+        await at.be("Max")
+        await page.goto(f"/#/post/{number}")
+        row, sheet = page.locator(".target").filter(has_text="My x"), page.get_by_role("dialog", name="My x: finish the post")
+        await row.get_by_role("button", name="Open the window").click()
+        await expect(sheet.get_by_role("button", name="I posted it")).to_be_visible()
+        await at.give("Max", {1: "editor"})
+        await expect(sheet).to_have_count(0)
+        await expect(row.get_by_text(A_MANAGER)).to_be_visible()
+        await at.give("Max", {1: "manager"})
+        await expect(row.get_by_role("button", name="Open the window")).to_be_visible()
+        await expect(sheet).to_have_count(0)  # it does not come back by itself
+        for button, dialog in (("Open the window", sheet), ("It is online", page.get_by_role("dialog", name="Mark as posted"))):
+            at.db.update("targets", 1, status="waiting")
+            await page.reload()
+            await row.get_by_role("button", name=button).click()
+            await expect(dialog).to_be_visible()
+            await at.ask("POST", "/targets/1/confirm", {"posted": True})  # somebody else was faster
+            await expect(dialog).to_have_count(0)
+            await expect(row).to_contain_text("Posted")
+
+
+async def test_the_posts_of_a_deleted_project(config, interface):
+    async with office(config, interface) as at:
+        page = at.page
+        at.account("x")
+        at.post(text="Of the stream"), at.post(brand_id=2, text="Of the studio")
+        await page.goto("/#/plan")
+        await expect(page.locator(".line")).to_have_count(2)
+        await page.get_by_label("Project").select_option("Studio")
+        await expect(page.locator(".line")).to_have_count(1)
+        await at.ask("DELETE", "/brands/2")
+        await expect(page.locator(".line")).to_have_text(["DraftOf the stream"])

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { t } from './language'
 import { useStore } from './store'
 import type { Post, Target } from './types'
@@ -28,6 +29,13 @@ export function PostStatus({ post, targets = post.targets, value = post.state }:
 export function useUsualProject() {
   const { brand, brands } = useStore()
   return brand(Number(localStorage.getItem('brand'))) ?? brands[0]
+}
+
+/** What is shown of the projects, 0 is everything. So it is when the chosen one was taken away, or only one is left and there is nothing to choose. */
+export function useProjectFilter(first = 0): [number, (brand: number) => void] {
+  const { brand, brands } = useStore()
+  const [chosen, choose] = useState(first)
+  return [brands.length > 1 ? brand(chosen)?.id ?? 0 : 0, choose]
 }
 
 /** Where a post goes. The account may belong to a project in which this person is no member, after it has moved there. */

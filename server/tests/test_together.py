@@ -9,6 +9,7 @@ import os
 import re
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import uvicorn
 from conftest import NOWHERE
@@ -16,7 +17,7 @@ from playwright.async_api import async_playwright, expect
 from test_api import PASSWORD, sign_in
 from test_design import interface, packages  # noqa: F401
 
-from castwerk.app import COOKIE, create_app
+from castwerk.app import COOKIE, Sessions, create_app
 from castwerk.browser import Browsers
 from castwerk.people import People
 
@@ -46,9 +47,20 @@ async def house(config, interface):
     def account(platform: str, brand: int = 1, **more) -> int:
         return db.insert("accounts", **{"brand_id": brand, "platform": platform, "label": f"My {platform}", "status": "connected", "created_at": "now", **more})
 
+    async def ask(method: str, path: str, body: dict | None = None) -> None:
+        """Another owner does something, on a device of their own."""
+        cookies = {COOKIE: Sessions(db).create(People(db).first_owner()["id"])}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}/api", headers={"X-Castwerk": "1"}, cookies=cookies, trust_env=False) as owner:
+            reply = await owner.request(method, path, json=body)
+            assert reply.status_code == 200, reply.text
+
+    async def give(name: str, owner: bool, projects: dict) -> None:
+        await ask("PUT", f"/people/{user(name)['id']}", {"name": name, "owner": owner, "projects": projects})
+
     def note(reply) -> None:
         asked = f"{reply.request.method} {reply.url.split('/api')[-1]} {reply.status}"
-        if reply.status >= 400 and not re.fullmatch("GET .* 401", asked):  # what was on its way while somebody signed out
+        # What was on its way while somebody signed out, lost the role or the project is refused, and nobody sees it.
+        if reply.status >= 400 and not re.fullmatch(r"GET (.* 401|/checkup 403|/live\?brand=\d+ 40[34])", asked):
             problems.append(asked)
 
     async with async_playwright() as playwright:
@@ -68,7 +80,7 @@ async def house(config, interface):
             await page.goto(f"/#/{path}")
             return page
 
-        yield SimpleNamespace(db=db, visit=visit, user=user, second=second, account=account, problems=problems, people=People(db))
+        yield SimpleNamespace(db=db, visit=visit, user=user, second=second, account=account, problems=problems, people=People(db), ask=ask, give=give)
         await browser.close()
     server.should_exit = True
     await task
@@ -254,6 +266,7 @@ async def test_changing_and_removing_somebody(house):
     await button(sheet, "Remove").click()
     await expect(row).to_have_count(0)
     assert house.user("Ben") is None
+    assert await page.locator(".toast").all_inner_texts() == ["Saved", "Ben is removed"]  # nobody has to be told what they did themselves
 
 
 async def test_a_link_that_has_expired(house):
@@ -442,10 +455,12 @@ async def test_a_new_project(house):
     page.once("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
     await button(page, "Delete the project").click()
     await expect(page.locator(".main h2", has_text="Stream")).to_be_visible()
+    assert await page.locator(".toast").all_inner_texts() == ["Project added", "The project “Client” was deleted."]
     assert len(house.db.all("SELECT id FROM brands")) == 1
 
-    house.account("discord", house.second())  # a project with accounts cannot be deleted, so there is no button for it
-    await page.goto("/#/settings/2")
+    second = house.second()
+    house.account("discord", second)  # a project with accounts cannot be deleted, so there is no button for it
+    await page.goto(f"/#/settings/{second}")
     await page.reload()
     await expect(page.get_by_text("first remove its accounts")).to_be_visible()
     assert await button(page, "Delete the project").count() == 0
@@ -528,7 +543,237 @@ async def test_only_the_owner_ends_the_pause(house, role):
 
 async def test_only_accounts_that_somebody_can_connect_are_counted(house):
     sign_in(house.db, "Robin")
-    house.account("reddit", house.second(), status="needs_login")
-    house.account("reddit", status="needs_login")
+    house.account("discord", house.second(), status="needs_login")
+    house.account("discord", status="needs_login")
     page = await house.visit("Ben", (False, {1: "manager", 2: "editor"}), "accounts")
     await expect(page.get_by_title("Accounts to sign in to")).to_have_text("1")
+
+
+@pytest.mark.parametrize(("role", "locked", "count"), [(MANAGER, True, "2"), (MANAGER, False, "1"), (OWNER, False, "3")])
+async def test_nobody_is_sent_to_an_account_that_only_the_owner_can_connect(house, monkeypatch, role, locked, count):
+    """Without the container a manager gets no window, and the phone belongs to the owner in any case."""
+    monkeypatch.setattr(Browsers, "locked", property(lambda _self: locked))
+    sign_in(house.db, "Robin")
+    for platform in ("reddit", "discord", "twitch"):
+        house.account(platform, status="needs_login")
+    page = await house.visit("Anna", role, "accounts")
+    await expect(page.get_by_title("Accounts to sign in to")).to_have_text(count)
+    phone = page.locator(".acc", has_text="My twitch")
+    await expect(phone.get_by_text("The owner of this Castwerk connects one.")).to_have_count(int(role is MANAGER))
+
+
+# ---------------------------------------------------------------- somebody loses a role, a project or an account while they look at it
+
+
+def news(page, words: str):
+    """What Castwerk says by itself."""
+    return page.locator(".toast", has_text=words)
+
+
+async def test_adding_an_account_ends_with_the_role(house):
+    sign_in(house.db, "Robin")
+    page = await house.visit("Anna", MANAGER, "accounts")
+    sheet = page.get_by_role("dialog")
+    await button(page, "Add account").click()
+    await expect(sheet.get_by_role("button", name="Discord")).to_be_visible()
+    await house.give("Anna", *EDITOR)
+    await expect(sheet).to_have_count(0)
+    await expect(news(page, "You are an editor in “Stream” now")).to_be_visible()
+    await expect(page.get_by_text("A manager of your project connects them")).to_be_visible()
+
+    await house.give("Anna", *MANAGER)
+    await expect(button(page, "Add account")).to_be_visible()
+    await expect(sheet).to_have_count(0)  # it does not come back by itself
+    await button(page, "Add account").click()
+    await sheet.get_by_role("button", name="Discord").click()
+    await sheet.get_by_label("Name").fill("Ours")
+    await house.give("Anna", False, {})
+    await expect(page.get_by_role("heading", name="You are not in a project yet")).to_be_visible()
+    await expect(news(page, "You are not in the project “Stream” any more")).to_be_visible()
+    await expect(sheet).to_have_count(0)
+
+
+async def test_the_project_of_a_new_account_is_taken_away(house):
+    second = house.second()
+    sign_in(house.db, "Robin")
+    page = await house.visit("Anna", (False, {1: "manager", second: "manager"}), "accounts")
+    await button(page, "Add account").click()
+    sheet = page.get_by_role("dialog")
+    await sheet.get_by_role("button", name="Reddit").click()
+    await sheet.get_by_label("Name").fill("Ours")
+    await sheet.get_by_label("Project").select_option("Studio")
+    await house.give("Anna", *MANAGER)
+    await expect(news(page, "You are not in the project “Studio” any more")).to_be_visible()
+    await expect(sheet.get_by_label("Project").locator("option:checked")).to_have_text("Stream")  # it says where the account goes now
+    await expect(sheet.get_by_label("Name")).to_have_value("Ours")
+    await button(sheet, "Save").click()
+    await expect(page.get_by_role("heading", name="Ours")).to_be_visible()
+    assert house.db.one("SELECT brand_id FROM accounts")["brand_id"] == 1
+
+
+@pytest.mark.parametrize("opened", ["Settings", "Open window"])
+@pytest.mark.parametrize("change", ["role", "project", "moved away", "removed"])
+async def test_the_sheet_of_an_account_ends_with_the_right_to_it(house, monkeypatch, opened, change):
+    monkeypatch.setattr(Browsers, "locked", property(lambda _self: True))
+
+    async def nothing(*_args) -> None:
+        """There is no screen here."""
+
+    monkeypatch.setattr(Browsers, "open_for_human", nothing)
+    second = house.second()
+    sign_in(house.db, "Robin")
+    account = house.account("reddit")
+    page = await house.visit("Anna", (False, {1: "manager", second: "editor"}), "accounts")
+    if opened == "Open window":
+        async with page.expect_response("**/api/accounts"):  # the page looks at the accounts again
+            await button(page, opened).click()
+    else:
+        await button(page, opened).click()
+    sheet = page.get_by_role("dialog")
+    await expect(sheet.get_by_role("heading", name="My reddit")).to_be_visible()
+    if change in ("role", "project"):
+        await house.give("Anna", False, {second: "editor"} | ({1: "editor"} if change == "role" else {}))
+        await expect(news(page, "You are an editor in “Stream” now" if change == "role" else "You are not in the project “Stream” any more")).to_be_visible()
+    else:
+        await house.ask(*(("DELETE", f"/accounts/{account}") if change == "removed" else ("PATCH", f"/accounts/{account}", {"brand_id": second})))
+        await expect(news(page, "“My reddit” was removed or moved to another project")).to_be_visible()
+    await expect(sheet).to_have_count(0)
+    await expect(page.locator(".toast")).to_have_count(1)  # one reason is enough
+    await house.give("Anna", False, {1: "manager", second: "manager"})
+    if change != "removed":
+        await expect(button(page, opened)).to_be_visible()
+    await expect(sheet).to_have_count(0)
+
+
+async def test_an_account_changes_while_its_settings_are_open(house):
+    """What was not touched here stays as somebody else has just made it, and the sheet stays open."""
+    second, third = house.second(), house.db.insert("brands", name="Club", created_at="now")
+    sign_in(house.db, "Robin")
+    account = house.account("reddit", options={"daily_limit": 3})
+    page = await house.visit("Anna", (False, {1: "manager", second: "manager", third: "manager"}), "accounts")
+    await button(page, "Settings").click()
+    sheet = page.get_by_role("dialog")
+    await sheet.get_by_label("Project").select_option("Club")
+    await sheet.get_by_label("Minutes between two posts").fill("20")
+    await house.ask("PATCH", f"/accounts/{account}", {"brand_id": second, "label": "Ours"})
+    await expect(sheet.get_by_role("heading", name="Ours")).to_be_visible()
+    await house.give("Anna", False, {1: "manager", second: "manager"})
+    await expect(sheet.get_by_label("Project").locator("option:checked")).to_have_text("Studio")  # the chosen one is gone, so it stays where it is
+    await expect(sheet.get_by_label("Name")).to_have_value("Ours")
+    await button(sheet, "Save").click()
+    await expect(sheet).to_have_count(0)
+    [found] = house.db.all("SELECT brand_id, label, options FROM accounts")
+    assert found == {"brand_id": second, "label": "Ours", "options": {"daily_limit": 3, "min_gap_minutes": 20}}
+
+
+async def test_the_phone_of_an_account_is_for_owners(house):
+    """The sheet names a place that is really there, and closes when somebody is no owner any more."""
+    house.account("twitch")
+    sign_in(house.db, "Robin"), sign_in(house.db, "Mia")
+    page = await house.visit("Anna", OWNER, "accounts")
+    sheet, hint = page.get_by_role("dialog"), page.get_by_text("only uses the phone from the settings when you allow it")
+    await button(page, "Phone").click()
+    await expect(sheet.get_by_text("The phone from the settings", exact=True)).to_be_visible()
+    await page.wait_for_load_state("networkidle")
+    assert await hint.count() == 0  # the others are owners, there is nothing to allow
+    await house.give("Mia", *EDITOR)
+    await expect(hint).to_contain_text("“Name and posting times”")
+    await sheet.get_by_role("link", name="Open the settings of the project").click()
+    box = page.locator("form", has=page.get_by_role("heading", name="Name and posting times"))
+    await expect(box.get_by_role("switch", name="May use the phone from the settings")).to_be_visible()
+
+    await page.goto("/#/accounts")
+    await button(page, "Phone").click()
+    await house.give("Anna", *MANAGER)
+    await expect(news(page, "You are not an owner any more")).to_be_visible()
+    await expect(sheet).to_have_count(0)
+    await expect(page.locator(".toast")).to_have_count(1)
+
+
+async def test_settings_that_are_only_for_managers_close(house):
+    """What an editor may do as well stays, with everything that was typed."""
+    sign_in(house.db, "Robin")
+    page = await house.visit("Anna", MANAGER, "settings")
+    await page.get_by_label("Name of the text block").fill("Tags")
+    await page.get_by_label("Text", exact=True).fill("#live")
+    await page.locator("form", has_text="Posting times").get_by_label("Name", exact=True).fill("Not saved")
+    await button(page, "Connect Twitch").click()
+    await expect(page.get_by_role("dialog")).to_be_visible()
+    await house.give("Anna", *EDITOR)
+    await expect(news(page, "You are an editor in “Stream” now")).to_be_visible()
+    await expect(page.get_by_role("dialog")).to_have_count(0)
+    assert await headings(page) == ["You", "Stream", "Text blocks"]
+    await expect(page.get_by_label("Text", exact=True)).to_have_value("#live")
+    await button(page, "Add").click()
+    await expect(page.locator(".main").get_by_text("#live")).to_be_visible()
+
+    await page.reload()
+    await house.give("Anna", *MANAGER)
+    await page.get_by_label("Name of the key").fill("Of Anna")
+    assert await page.locator(".toast").count() == 0  # nothing is lost, so nothing is said
+    await button(page, "Create key").click()
+    await expect(page.get_by_role("dialog").get_by_label("New key")).to_be_visible()
+    await house.give("Anna", False, {})
+    await expect(news(page, "You are not in the project “Stream” any more")).to_be_visible()
+    assert await headings(page) == ["You"]
+    assert house.db.all("SELECT id FROM api_keys") == []
+
+
+async def test_a_project_is_deleted_while_somebody_looks(house):
+    second = house.second()
+    sign_in(house.db, "Robin")
+    page = await house.visit("Anna", (False, {1: "manager", second: "manager"}), f"settings/{second}")
+    name = page.locator("form", has_text="Posting times").get_by_label("Name", exact=True)
+    await name.fill("Not saved")
+    await house.ask("DELETE", f"/brands/{second}")
+    await expect(news(page, "The project “Studio” was deleted")).to_be_visible()
+    await expect(name).to_have_value("Stream")
+
+
+async def test_owners_work_at_the_same_time(house):
+    """One of them has the form of somebody open, the other one changes this person, deletes a project, and removes the person."""
+    second = house.second()
+    third = house.db.insert("brands", name="Club", created_at="now")
+    sign_in(house.db, "Robin"), sign_in(house.db, "Ben", *EDITOR)
+    page = await house.visit("Olga", OWNER, "settings")
+    sheet = page.get_by_role("dialog")
+    await button(page, "Edit Ben").click()
+    await button(sheet.get_by_role("group", name="Club"), "Editor").click()
+    await house.give("Ben", False, {1: "manager", second: "editor"})
+    await expect(button(sheet.get_by_role("group", name="Studio"), "Editor")).to_have_attribute("aria-pressed", "true")
+    await house.ask("DELETE", f"/brands/{third}")
+    await expect(sheet.get_by_role("group", name="Club")).to_have_count(0)
+    await sheet.get_by_label("Name").fill("Benno")
+    await button(sheet, "Save").click()
+    await expect(sheet).to_have_count(0)
+    assert house.people.person(house.user("Benno")["id"]).roles == {1: "manager", second: "editor"}
+
+    await button(page, "Edit Benno").click()
+    await house.ask("DELETE", f"/people/{house.user('Benno')['id']}")
+    await expect(news(page, "“Benno” was removed meanwhile")).to_be_visible()
+    await expect(sheet).to_have_count(0)
+
+
+@pytest.mark.parametrize("opened", ["Invite somebody", "Edit Ben", "Add a project"])
+async def test_what_only_an_owner_may_closes(house, opened):
+    sign_in(house.db, "Robin"), sign_in(house.db, "Ben", *EDITOR)
+    page = await house.visit("Olga", OWNER, "settings")
+    await button(page, opened).click()
+    await page.get_by_role("dialog").get_by_label("Name", exact=True).fill("Clara")
+    await house.give("Olga", *MANAGER)
+    await expect(news(page, "You are not an owner any more")).to_be_visible()
+    await expect(page.get_by_role("dialog")).to_have_count(0)
+    assert "This Castwerk" not in await headings(page)
+
+
+async def test_no_link_for_a_password_that_the_container_sets(house, config):
+    sign_in(house.db, "Robin")
+    config.password = PASSWORD
+    page = await house.visit("Olga", OWNER, "settings")
+    await button(page, "Edit Robin").click()
+    sheet = page.get_by_role("dialog")
+    await button(sheet, "New link").click()
+    await expect(sheet.get_by_text("CASTWERK_PASSWORD")).to_be_visible()
+    await expect(sheet.get_by_role("heading", name="Robin")).to_be_visible()
+    assert house.problems == [f"POST /people/{house.user('Robin')['id']}/invite 409"]
+    house.problems.clear()

@@ -2,7 +2,7 @@ import { useMemo, useState, type DragEvent } from 'react'
 import { post as send } from '../api'
 import { fileAddress } from '../installation'
 import { t } from '../language'
-import { AccountBadge, PostStatus, ProjectSelect, useFinisher } from '../members'
+import { AccountBadge, PostStatus, ProjectSelect, useFinisher, useProjectFilter } from '../members'
 import { go } from '../route'
 import { useStore } from '../store'
 import { useLive } from '../stream'
@@ -14,9 +14,10 @@ import { NoAccounts, NotConnected } from './Composer'
 type View = 'week' | 'month' | 'list'
 const URGENT = ['waiting', 'uncertain', 'failed', 'missed']
 
-/** Everything a human has to look at, newest first. */
-export const openWork = (posts: Post[]): { post: Post; target: Target }[] =>
-  posts.flatMap((post) => post.targets.filter((target) => URGENT.includes(target.status)).map((target) => ({ post, target })))
+/** Everything a human has to look at, newest first. With an account that has moved to a project of others, only somebody there can do something.
+ *  `account` is the one of the store. */
+export const openWork = (posts: Post[], account: (id: number) => unknown): { post: Post; target: Target }[] =>
+  posts.flatMap((post) => post.targets.filter((target) => URGENT.includes(target.status) && account(target.account_id)).map((target) => ({ post, target })))
 
 /** A draft without a time, or with one that has passed, so that it has no place in the plan any more. */
 const stale = (post: Post, now: number) => post.state === 'draft' && (!post.scheduled_at || Date.parse(post.scheduled_at) < now)
@@ -30,8 +31,7 @@ export function Planner() {
   const today = dayKey(new Date(now), tz)
   const [view, setView] = useState<View>(() => (localStorage.getItem('view') as View) || (innerWidth < 760 ? 'list' : 'week'))
   const [cursor, setCursor] = useState(today)
-  const [chosen, setChosen] = useState(0)
-  const brandId = store.brand(chosen)?.id ?? 0
+  const [brandId, setBrandId] = useProjectFilter()
   const finisher = useFinisher()
 
   const posts = useMemo(() => store.posts.filter((post) => !brandId || post.brand_id === brandId), [store.posts, brandId])
@@ -46,7 +46,7 @@ export function Planner() {
     return days
   }, [posts, tz])
   const drafts = posts.filter((post) => stale(post, now))
-  const work = openWork(posts)
+  const work = openWork(posts, store.account)
   const forStream = posts.filter((post) => post.state === 'live')
   const mine = forStream.filter((post) => post.targets.every((target) => store.account(target.account_id))) // the ones that this person may send
   const sendNow = () => confirm(mine.length === 1 ? t('Send this post right now, without waiting for your stream?') : t('Send these {count} posts right now, without waiting for your stream?', { count: mine.length }))
@@ -84,7 +84,7 @@ export function Planner() {
     <>
       <div className="top">
         <h1>{view === 'list' ? t('Planner') : range}</h1>
-        <ProjectSelect all value={brandId} onChange={setChosen} />
+        <ProjectSelect all value={brandId} onChange={setBrandId} />
         {view !== 'list' && (
           <div className="row" style={{ gap: 4 }}>
             <button className="btn icon" aria-label={t('Earlier')} onClick={() => step(-1)}><Icon name="left" /></button>
@@ -99,20 +99,17 @@ export function Planner() {
       {work.length > 0 && (
         <section aria-label={t('Needs you')}>
           <ul className="needs">
-            {work.slice(0, 6).map(({ post, target }) => {
-              const account = store.account(target.account_id)
-              return (
-                <li key={target.id}>
-                  <AccountBadge account_id={target.account_id} size={28} />
-                  <div className="grow">
-                    <div className="clip" style={{ fontWeight: 600 }}>{headline(post)}</div>
-                    <div className="small muted clip">{account?.label ?? t('An account of another project')}: {target.error || (target.status === 'waiting' && finisher(target, post.brand_id)) || target.hint}</div>
-                  </div>
-                  <PostStatus post={post} targets={[target]} value={target.status} />
-                  <a className="btn small" href={`#/post/${post.id}`}>{target.status === 'waiting' && !finisher(target, post.brand_id) ? t('Finish it') : t('Look at it')}</a>
-                </li>
-              )
-            })}
+            {work.slice(0, 6).map(({ post, target }) => (
+              <li key={target.id}>
+                <AccountBadge account_id={target.account_id} size={28} />
+                <div className="grow">
+                  <div className="clip" style={{ fontWeight: 600 }}>{headline(post)}</div>
+                  <div className="small muted clip">{store.account(target.account_id)?.label}: {target.error || (target.status === 'waiting' && finisher(target, post.brand_id)) || target.hint}</div>
+                </div>
+                <PostStatus post={post} targets={[target]} value={target.status} />
+                <a className="btn small" href={`#/post/${post.id}`}>{target.status === 'waiting' && !finisher(target, post.brand_id) ? t('Finish it') : t('Look at it')}</a>
+              </li>
+            ))}
             {work.length > 6 && <li className="small muted">{t('and {count} more in the list view', { count: work.length - 6 })}</li>}
           </ul>
         </section>
