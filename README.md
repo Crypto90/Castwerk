@@ -8,10 +8,11 @@ in one container, posts to 16 platforms by itself, and costs nothing: no subscri
 ![The planner of Castwerk](docs/images/planner.png)
 
 * **Stories, reels, Shorts, wide videos, carousels, threads, polls, documents, Pins, link posts.** Images and videos, wherever a platform takes them.
-* **Calendar and queue.** Fixed times, posting slots per brand, repeats, drafts, drag and drop.
+* **Calendar and queue.** Fixed times, posting times per project, repeats, drafts, drag and drop.
 * **“I am live” by itself.** Prepare a post once, and it goes out whenever your stream starts, with its title, game and link.
-* **Pictures with text.** Make your weekly stream plan, “I am live” or an announcement as a story, in six looks and the colour of your brand.
-* **Several accounts of every platform,** grouped into brands. Each account has its own separate browser, so they never mix.
+* **Pictures with text.** Make your weekly stream plan, “I am live” or an announcement as a story, in six looks and the colour of your project.
+* **Several accounts of every platform,** grouped into projects. Each account has its own separate browser, so they never mix.
+* **For friends, family and teams.** Invite somebody with a link and choose which projects they see, and whether they manage the accounts or only write posts.
 * **One file fits everywhere.** Castwerk crops, adds borders, converts and shrinks per platform, also photos (HEIC) and HDR videos of an iPhone. It removes GPS position and phone model.
 * **You sign in yourself,** in a real browser window inside the web interface, with your second factor. Castwerk never sees your password.
 * **Never twice.** If it is unclear whether a post went out, Castwerk asks you and does not try again by itself.
@@ -94,13 +95,13 @@ systemctl --user daemon-reload && systemctl --user start castwerk
 3. Save it as a draft, open it in the planner and press **Rehearse**. For websites, **Show log** has a picture of the filled-in page.
 4. If it looks right: **Post now**, a time, or **Add to the queue**.
 
-**Settings** has the time zone, posting slots per brand, notifications (Discord, ntfy or any address that takes a message) and a pause button for everything.
+**Settings** has the time zone, a pause button for everything, and for every project its posting times and notifications (Discord, ntfy or any address that takes a message).
 
 ### Pictures with text
 
 Stories take no text, so the text has to be on the picture. **Media, Make a picture** has templates for a stream plan, “live now”, an announcement
 and a photo with a caption, as story, portrait, square or wide picture. The text gets smaller by itself when it is long, stays away from the buttons
-of the apps, and the colours follow the one of your brand.
+of the apps, and the colours follow the one of your project.
 
 Next week's plan takes a minute: open last week's picture under **Media**, press **Change the picture**, then **Next week**, and change the games.
 
@@ -132,15 +133,36 @@ With both, a start in OBS counts once Twitch shows it too, so a test in OBS stay
 * Nothing goes out for a stream that is over: a short test, a computer that was off, or an account whose limit is reached ends with a note and not with a late post.
 * **Send now** in the planner sends the waiting posts by hand.
 
+### Projects, and other people
+
+A project has its own accounts, posts, posting times, files, stream and notifications: one for your channel, one for the club, one for a friend.
+Under **Settings, People**, invite somebody and choose for every project what they may do. They get a link and choose a password of their own.
+
+| | writes and plans posts | connects accounts, opens their windows, finishes posts | everything else |
+|---|---|---|---|
+| **Editor** of a project | yes | no | no |
+| **Manager** of a project | yes | yes | no |
+| **Owner** | yes, everywhere | yes, everywhere | people, projects, phones, backups, pause |
+
+Nobody sees anything of a project they are not in. Every post shows who wrote it. When you remove somebody, their open pages and the API keys they made stop working at once.
+What you should know before you invite somebody:
+
+* The link has to open on their device, so first make Castwerk reachable (see below). For people outside your home, a private network such as Tailscale is the best way.
+* A window of an account is the account itself. A manager can do there whatever you could, so only make somebody a manager whom you would give the password of that account.
+* These windows run on your computer and in your network. Castwerk keeps them away from its own files, but a manager can open other pages in your home network, such as the one of your router.
+  Only make somebody a manager whom you would also give the password of your Wi-Fi.
+* Whoever runs the computer can reach every account on it, whatever the settings say. Separate companies should each run a Castwerk of their own.
+
 ### Stories through a phone
 
 Twitch and TikTok offer stories only in their apps. Castwerk can use an Android phone in your Wi-Fi or BlueStacks:
 turn on wireless debugging (phone) or Android Debug Bridge (BlueStacks), then enter the address under **Settings, Android phone**.
 For BlueStacks on the same computer it is `host.docker.internal:5555`. An account can have a phone of its own.
+Only the owner can connect a phone and look at it. A project in which other people work may post through the phone from the settings once the owner allows it there.
 
 ## Open it from other devices
 
-By default only the computer that runs Castwerk can open it. Whoever can sign in there can use all your accounts, so think before you open it up,
+By default only the computer that runs Castwerk can open it. Whoever signs in as the owner can use all accounts, so think before you open it up,
 and choose the password first: until then, anybody who can open the page can choose it.
 
 * **Best: a private network such as Tailscale or WireGuard.** Install it on both devices. With `tailscale serve 8420` you also get HTTPS, then set `CASTWERK_HTTPS=1` in a file named `.env`.

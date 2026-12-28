@@ -6,9 +6,11 @@ OBS, n8n, Home Assistant or Stream Deck.
 1. Open **Settings, API keys for scripts**, and create a key. It is shown once.
 2. Send it with every request: `Authorization: Bearer cwk_…`
 
-A key can upload files, plan, change and delete posts, and read their status. It cannot add accounts, open their
+A key belongs to one project: it sees the accounts, posts and files of that project and nothing else. Keys from before version 0.2 work for all projects.
+It can upload files, plan, change and delete posts, and read their status. It cannot add accounts, open their
 browser windows, or change settings and the password. What belongs to an account alone, such as the Facebook Page it
-posts to, stays as you set it: a post cannot replace it. Delete a key in the settings and it stops working at once.
+posts to, stays as you set it: a post cannot replace it. Delete a key in the settings and it stops working at once,
+and so do the keys of somebody who is removed or does not manage the project any more.
 If Castwerk runs on another computer, use HTTPS (see the README): over plain HTTP anyone in between can read the key.
 
 ## The quickest way
@@ -79,6 +81,8 @@ curl http://localhost:8420/api/live -H "Authorization: Bearer $CASTWERK_KEY" -H 
 The answer `{"new": false}` means that this start belongs to a stream that Castwerk knows already. While Twitch is connected, a start
 only counts once Twitch shows it too, unless you switch that off in the settings.
 
+Every project has a stream of its own, and a key reports the one of its project. A key from before version 0.2 reports it for all projects, or with `?brand=2` for one.
+
 `{title}`, `{game}`, `{channel}` and `{link}` in the text, the title, the link and the options are filled in then. What nobody knows
 stays empty, and a long title is cut where the text would not fit otherwise.
 
@@ -119,8 +123,8 @@ that for one post, the account settings change it for good. Read the risk note o
 
 | | |
 |---|---|
-| `GET /api/platforms`, `/api/brands`, `/api/accounts` | what you can post, and where |
-| `GET /api/media?limit=…&before=…`, `?ids=1,2`, `POST /api/media?name=…`, `DELETE /api/media/{id}` | files, the newest first, up to 500 at a time. `before` is the last `id` you have. |
+| `GET /api/platforms`, `/api/brands`, `/api/accounts` | what you can post, and where. Projects are called `brand` in the API. |
+| `GET /api/media?limit=…&before=…`, `?ids=1,2`, `POST /api/media?name=…`, `DELETE /api/media/{id}` | files, the newest first, up to 500 at a time. `before` is the last `id` you have. With a key for all projects, `brand=2` says which one a file belongs to. |
 | `POST /api/check` | same body as a post: lists problems without saving anything |
 | `POST /api/live` | your stream has started or stopped, see above. The key inside the script for OBS can do this and nothing else. |
 | `GET /api/posts?start=…&end=…&status=…`, `POST /api/posts` | list, create. `status` is one `state`, times are written like `scheduled_at`. The list holds every post that is not over yet and the last 500 that are, or the newest ones up to a `limit` of your choice. |
@@ -131,4 +135,4 @@ that for one post, the account settings change it for good. Read the risk note o
 | `POST /api/targets/{id}/confirm` | `{"posted": true, "url": "…"}` after you looked yourself |
 
 Errors come as `{"detail": "…"}` with a sentence you can show. `401` means the key is wrong, `403` that a key may
-not do this, `422` that something in the post does not fit, `413` that a request or file is too large.
+not do this, `404` that something does not exist or belongs to another project, `422` that something in the post does not fit, `413` that a request or file is too large.
