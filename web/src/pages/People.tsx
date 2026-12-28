@@ -157,7 +157,7 @@ function PersonSheet({ person, people, phone, onClose, onRenew, onAdded }: {
         )}
         <Switch label={t('Owner')} help={t('May do everything in every project, invite and remove people, and make a backup with all accounts in it.')} checked={owner} onChange={(owner) => setChanged({ ...changed, owner })} />
         {owner && <p className="note warn">{t('An owner can also remove you. Only choose this for somebody you trust with everything.')}</p>}
-        {losesKeys && <p className="note warn">{t('The keys {name} has made where they are no manager any more stop working, for example the script in OBS.', { name: person.name })}</p>}
+        {losesKeys && <p className="note warn">{t('The keys {name} has made where they are no manager any more stop working, for example the script in OBS. Messages of these projects no longer go to an address they have entered.', { name: person.name })}</p>}
         {person && !person.invited && (
           <div className="row wrap">
             <p className="grow small muted" style={{ minWidth: 200 }}>{t('Password forgotten? With a new link they choose another one. Until then the old one still works.')}</p>

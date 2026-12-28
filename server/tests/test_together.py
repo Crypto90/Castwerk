@@ -795,3 +795,59 @@ async def test_the_message_address_of_the_owner(house):
     await expect(note).to_be_visible()
     settings = house.db.of(1)
     assert (settings.setting("notify_url"), settings.setting("notify_on")) == ("https://ntfy.example/of-the-owner", "all")
+
+
+async def test_moving_an_account_with_planned_posts(house):
+    """They stay behind, and nobody would know why they do not go out."""
+    account, second = house.account("discord"), house.second()
+    house.account("telegram")
+    post = house.db.insert("posts", brand_id=1, status="scheduled", text="x", created_at="now", updated_at="now")
+    house.db.insert("targets", post_id=post, account_id=account, post_type="message", status="queued", due_at="2100-01-01T00:00:00Z")
+    note = "Posts that are planned for this account stay in the old project."
+    for name, others in (("Anna", False), ("Robin", True)):  # at first there is only one person
+        page = await house.visit(name, path="accounts")
+        for label, planned in (("My discord", True), ("My telegram", False)):
+            await page.locator(".acc", has_text=label).get_by_role("button", name="Settings").click()
+            sheet = page.get_by_role("dialog")
+            await expect(sheet.get_by_text(note)).to_have_count(0)
+            await sheet.get_by_label("Project", exact=True).select_option(str(second))
+            await expect(sheet.get_by_text(note)).to_have_count(int(others and planned))
+            await page.keyboard.press("Escape")
+
+
+async def test_what_goes_with_a_project(house):
+    second = house.second()
+    sign_in(house.db)
+    page = await house.visit("Anna", path=f"settings/{second}")
+    asked = []
+
+    def ask(dialog):
+        asked.append(dialog.message)
+        asyncio.ensure_future(dialog.dismiss())
+
+    page.on("dialog", ask)
+    await button(page, "Delete the project").click()
+    for text in ("a", "b"):
+        house.db.insert("posts", brand_id=second, text=text, created_at="now", updated_at="now")
+    await page.reload()
+    await button(page, "Delete the project").click()
+    assert asked[0] == "Delete the project Studio?" and "also those of other people: 2." in asked[1]
+
+
+async def test_the_address_goes_while_its_page_is_open(house):
+    """Whoever has entered it is no manager any more. The page must not show it as if the messages still went there."""
+    sign_in(house.db)
+    page = await house.visit("Anna", path="settings")
+    robin = sign_in(house.db, "Robin", False, MANAGER[1]) and house.user("Robin")["id"]
+    settings = house.db.of(1)
+    settings.set_setting("notify_url", "https://ntfy.example/robin")
+    settings.set_setting("notify_by", robin)
+    await page.reload()
+    field = page.get_by_label("Message address")
+    await expect(field).to_have_value("https://ntfy.example/robin")
+    await page.locator("li, .person, article", has_text="Robin").get_by_role("button", name="Edit Robin").first.click()
+    sheet = page.get_by_role("dialog")
+    await sheet.get_by_text("Editor", exact=True).last.click()
+    await expect(sheet.get_by_text("no longer go to an address they have entered")).to_be_visible()
+    await button(sheet, "Save").click()
+    await expect(field).to_have_value("")

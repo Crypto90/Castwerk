@@ -76,11 +76,11 @@ class Disconnected(TwitchError):
 
 HOLE = re.compile(r"\{(" + "|".join(HOLES) + r")\}")
 # \0 stands for a hole that stays empty. What was written around it for its sake goes too, in this order.
-BETWEEN = r"[ \t]*[,/|·•–—-]+[ \t]*"
+BETWEEN = r"[ \t]{0,20}[,/|·•–—-]{1,20}[ \t]{0,20}"  # with an end, or a text of many spaces would take minutes
 TIDY = [(re.compile(pattern), new) for pattern, new in (
     (r"#\0", "\0"),
     (rf"\0(?:{BETWEEN}|[ \t]+)(?=\0)", ""),  # “{title} – {game}”
-    (r"(?:\(\0\)|\[\0\]|[„“”\"«»]\0[“”\"«»]|'\0'|\*+\0\*+|_+\0_+)", "\0"),
+    (r"(?:\(\0\)|\[\0\]|[„“”\"«»]\0[“”\"«»]|'\0'|(?<!\*)\*+\0\*+|(?<!_)_+\0_+)", "\0"),
     (rf"(?m)^[ \t]*\0{BETWEEN}|{BETWEEN}\0[ \t]*$", ""),
     (rf"({BETWEEN})\0{BETWEEN}", r"\1"),
 )]
@@ -91,17 +91,18 @@ def fill(text: str, info: dict) -> str:
     if not HOLE.search(text):
         return text
     text = HOLE.sub(lambda hole: str(info.get(hole[1]) or "").replace("\0", "") or "\0", text)
-    before = ""
-    while before != text:
+    for _ in range(10):  # what stands around it may stand in something else again
         before = text
         for pattern, new in TIDY:
             text = pattern.sub(new, text)
+        if text == before:
+            break
 
     def close(gap: re.Match) -> str:
         edge = gap.start() == 0 or gap.end() == len(text) or text[gap.start() - 1] in "\n([" or text[gap.end()] in "\n.,;:!?)]"
         return "" if edge or gap[0] == "\0" else " "
 
-    return re.sub(r"[ \t]*\0[ \t]*", close, text).strip()
+    return re.sub(r"(?<![ \t])[ \t]*\0[ \t]*", close, text).strip()
 
 
 def _filled(value: Any, info: dict) -> Any:
@@ -550,7 +551,8 @@ class Watcher:
         else:
             self.db.update("posts", post["id"], live_at=now)
             copy = self.db.insert(
-                "posts", brand_id=post["brand_id"], media=post["media"], timezone=post["timezone"], created_by=post["created_by"], created_at=now, **values,
+                "posts", brand_id=post["brand_id"], media=post["media"], timezone=post["timezone"], created_by=post["created_by"], released_by=post["released_by"],
+                created_at=now, **values,
             )
         for target in targets:
             options = self._fitting(post, target, info)
@@ -627,9 +629,10 @@ class Watcher:
         memory, account = self.memory, self.twitch.account
         shown = self._within(memory["shown"], FRESH)
         scripts = self.db.all("SELECT used_at FROM api_keys WHERE scope='live' AND (brand_id=? OR brand_id IS NULL)", self.brand_id)
+        any_key = self.db.one("SELECT id FROM api_keys WHERE brand_id=? OR brand_id IS NULL LIMIT 1", self.brand_id)  # without one, nobody can say it again
         return {
             "twitch": {"connected": bool(account), "login": account.get("login", ""), "error": tr(self.twitch.error), "ready": bool(CLIENT_ID), **_code(self.code)},
-            "scripts": len(scripts), "heard": bool(memory["obs"]["started"]) or any(key["used_at"] for key in scripts),
+            "scripts": len(scripts), "heard": bool(any_key and memory["obs"]["started"]) or any(key["used_at"] for key in scripts),
             "live": shown or self._obs_runs(memory["obs"]) and not self._needs_twitch(), "waiting": bool(memory["waiting"]),
             "note": tr(memory["note"]), "title": memory["info"].get("title", "") if shown else "", "fired": memory["fired"],
             "delay": self.setting("delay"), "again": self.setting("again"), "confirm": self.setting("confirm"),
@@ -773,6 +776,7 @@ def routes(watchers: Watchers, access: Access) -> APIRouter:
             targets = watchers.db.all("SELECT id FROM targets WHERE post_id=?", post["id"]) if post["id"] in body.posts else []
             if targets and all(access.sees_target(target["id"]) for target in targets):  # an account may have moved to another project
                 chosen.setdefault(post["brand_id"], []).append(post["id"])
+                watchers.db.update("posts", post["id"], released_by=current_person.get().releases)
         return {"posts": sum([await watchers.of(brand_id).now(posts) for brand_id, posts in chosen.items()])}
 
     @router.put("/api/live")

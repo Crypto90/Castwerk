@@ -518,7 +518,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/password")
     def change_password(body: NewPassword, request: Request, response: Response):
         who, person = client(request), current_person.get()
-        if person.id == fixed_user:
+        if person.id == fixed_user and person.owner:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         if not sessions.attempt(who):
             raise HTTPException(429, "too many attempts, wait five minutes")
@@ -565,8 +565,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/people/{user_id}/invite")
     def invite_person(user_id: int):
         """A new link, for somebody who lost the first one or their password. Until it is used, the old password still works."""
-        need("users", user_id)
-        if user_id == fixed_user:
+        if need("users", user_id)["owner"] and user_id == fixed_user:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         token = people.invite(user_id)
         bus.send("people")
@@ -596,7 +595,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"name": row["name"], "ok": False}
         if len(body.password) < MIN_PASSWORD:
             raise HTTPException(422, "use at least 10 characters")
-        if row["id"] == fixed_user:
+        if row["id"] == fixed_user and row["owner"]:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         with db.transaction():
             if people.invited(body.token) is None:  # somebody else was a moment faster with the same link
@@ -713,7 +712,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/api/brands/{brand_id}")
-    def delete_brand(brand_id: int):
+    async def delete_brand(brand_id: int):
         need("brands", brand_id)
         if db.one("SELECT COUNT(*) AS n FROM brands")["n"] == 1:
             raise HTTPException(409, "at least one project has to stay")
@@ -722,6 +721,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         with db.transaction():  # an account that moved to another brand can still have posts here
             if db.one("SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id WHERE p.brand_id=? AND t.status IN ('queued','running','waiting')", brand_id):
                 raise HTTPException(409, "this project still has planned posts")
+            watchers.of(brand_id).disconnect()  # it may be the last one that uses the connection from before there were projects
             db.run("DELETE FROM brands WHERE id=?", brand_id)
         bus.send("brands")
         return {"ok": True}
@@ -797,11 +797,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 status = "connected" if browsers.signed_in(account["id"], driver.platform.login_cookies) else "needs_login"
         except (DriverError, PhoneError, ValueError) as error:
             # A platform that does not answer says nothing about the sign-in.
-            status, note = "connected" if status == "connected" and getattr(error, "retry", False) else "needs_login", str(error)
+            status, note = "connected" if status == "connected" and getattr(error, "retry", False) else "needs_login", str(error)[:1000]
         except Exception as error:
             LOG.exception("the account %s could not be checked", account["id"])
             note = f"could not be checked ({type(error).__name__})"
-        db.update("accounts", account["id"], status=status, status_note=note, handle=handle or "", checked_at=clock.iso(clock.now()))
+        db.update("accounts", account["id"], status=status, status_note=note, handle=(handle or "")[:200], checked_at=clock.iso(clock.now()))
         bus.send("accounts")
         return show_account(need("accounts", account["id"]))
 
@@ -1125,6 +1125,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         names = {user["id"]: user["name"] for user in db.all("SELECT id, name FROM users")}
         for post in posts:
             post["made_by"] = names.get(post.pop("created_by"), "")
+            del post["released_by"]
             post["targets"] = grouped[post["id"]]
             post["state"] = _post_state(post["status"], [target["status"] for target in post["targets"]])
         return posts
@@ -1252,6 +1253,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             "repeat_until": clock.iso(_time(body.repeat_until, tz)) if body.repeat_until else None,
             "repeated": 0, "updated_at": clock.iso(now),
         }
+        values["released_by"] = current_person.get().releases
         with db.transaction():
             if post_id is None:
                 post_id = db.insert("posts", **values, created_at=clock.iso(now), created_by=current_person.get().id, request_key=request_key)
@@ -1307,7 +1309,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if any(target["status"] not in ("draft", "queued", "missed", "failed", "cancelled") for target in targets):
                 raise HTTPException(409, "this post is already on its way")
             db.update(
-                "posts", post_id, scheduled_at=clock.iso(due), valid_until="", updated_at=_changed(post), **_rhythm(due, post["timezone"], post["repeat"], post),
+                "posts", post_id, released_by=current_person.get().releases, scheduled_at=clock.iso(due), valid_until="",
+                updated_at=_changed(post), **_rhythm(due, post["timezone"], post["repeat"], post),
             )
             for target in targets:
                 # An account may have moved to another project meanwhile. Only somebody there may start it again.
@@ -1370,7 +1373,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     async def retry_target(target_id: int):
         target = idle_target(target_id, "failed", "missed", "uncertain", "cancelled", "queued", "waiting")
         db.update("targets", target_id, status="queued", due_at=clock.iso(clock.now()), attempts=0, committed_at=None, error="", hint="", finished_at=None)
-        db.run("UPDATE posts SET status='scheduled', valid_until='', scheduled_at=COALESCE(scheduled_at, ?) WHERE id=?", clock.iso(clock.now()), target["post_id"])
+        db.run(
+            "UPDATE posts SET status='scheduled', valid_until='', scheduled_at=COALESCE(scheduled_at, ?), released_by=? WHERE id=?",
+            clock.iso(clock.now()), current_person.get().releases, target["post_id"],
+        )
         publisher.log(target_id, "Started again by hand")
         bus.send("posts")
         publisher.wake()

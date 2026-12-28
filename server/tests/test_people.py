@@ -22,6 +22,7 @@ from castwerk.keys import ApiKeys
 from castwerk.people import MEMBERS, OPEN, People
 from castwerk.phone import PhoneError
 from castwerk.platforms import DRIVERS
+from castwerk.platforms.base import DriverError, NeedsLogin
 from castwerk.publisher import public_address
 
 pytest_plugins = ()
@@ -277,6 +278,7 @@ async def test_windows_take_the_rules_of_the_container(office, monkeypatch):
     browsers = office.client.app.state.browsers
     monkeypatch.setattr(browsers, "open_for_human", open_for_human)
     path = "/api/accounts/{account_id}/window"
+    monkeypatch.setattr(type(browsers), "locked", property(lambda _self: False))
     refusal = await office.ask("manager", "POST", path, {})
     assert refusal.status_code == 403 and "container" in refusal.text and not opened
     assert (await office.ask("owner", "POST", path, {})).status_code == 200
@@ -726,7 +728,7 @@ async def test_names_that_look_the_same(office):
     assert office.db.one("SELECT name FROM users WHERE id=?", jose["id"])["name"] == "Jos\u00e9"
     await ok(office.ask("nobody", "POST", "/api/join", {"token": jose["token"], "password": PASSWORD}))
     await ok(office.ask("nobody", "POST", "/api/login", {"name": "JOSE\u0301", "password": PASSWORD}))
-    for name in ("Jos\u00e9", "owner\u200c", "\uff2fwner", " Owner  ", "MANAGER"):
+    for name in ("Jos\u00e9", "owner\u200c", "Ow\ufe0fner", "Owner\u2800", "O\u115fwner\u3164", "\uff2fwner", " Owner  ", "MANAGER"):
         await refused(office.ask("owner", "POST", "/api/people", {"name": name}), 409, "somebody with this name")
         await refused(office.ask("editor", "PUT", "/api/me", {"name": name}), 409, "somebody with this name")
     for name in ("\u200b", " ", "", "x" * 81):
@@ -816,14 +818,14 @@ async def test_what_happens_at_an_account_that_has_moved(office):
             assert {key: target[key] for key in news} == (news if seen else dict.fromkeys(news, "")), (who, path)
 
 
-@pytest.mark.parametrize(("author", "goes_out"), [(1, True), (2, False), (3, False), (4, True), (None, False)])
+@pytest.mark.parametrize(("author", "goes_out"), [(1, True), (2, False), (3, False), (4, True), (0, False), (99, False)])
 async def test_a_planned_post_after_its_account_has_moved(office, monkeypatch, author, goes_out):
     """It only goes out when whoever wrote it may still post to this account."""
     publisher, launched = office.client.publisher, []
     monkeypatch.setattr(publisher, "_launch", lambda *what: launched.append(what))
     office.db.update("accounts", office.account_id, options={"mode": "auto"})
     office.db.update("targets", office.target_id, due_at=at(minutes=-1))
-    office.db.update("posts", office.post_id, created_by=author)
+    office.db.update("posts", office.post_id, created_by=1, released_by=author)
     office.db.update("accounts", office.account_id, brand_id=office.second)
     publisher.tick()
     target = office.db.one("SELECT * FROM targets WHERE id=?", office.target_id)
@@ -942,3 +944,67 @@ async def test_a_phone_that_the_project_may_not_use(office):
     with pytest.raises(PhoneError, match="may not use the phone") as error:
         await phone.connect()
     assert "the owner has to allow it" in error.value.hint
+
+
+async def test_who_stands_behind_a_post(office, monkeypatch):
+    """Not whoever has made it, but whoever has said last what is in it and when it goes out."""
+    publisher, launched, posts = office.client.publisher, [], "/api/posts/{post_id}"
+    monkeypatch.setattr(publisher, "_launch", lambda target, *_: launched.append(target))
+    monkeypatch.setattr(publisher, "wake", lambda: None)
+    office.db.update("accounts", office.account_id, options={"mode": "auto"})
+    _, key = ApiKeys(office.db).create("k", 1, 1)
+
+    async def goes_out(target: int) -> bool:
+        launched.clear()
+        office.db.update("accounts", office.account_id, brand_id=office.second)
+        office.db.update("targets", target, due_at=at(minutes=-1))
+        publisher.tick()
+        office.db.update("accounts", office.account_id, brand_id=1)
+        publisher._busy_accounts.clear()
+        return launched == [target]
+
+    def target() -> int:
+        return office.db.one("SELECT id FROM targets WHERE post_id=?", office.post_id)["id"]
+
+    plan = body(office.account_id, action="schedule", scheduled_at=at(hours=1))
+    assert await goes_out(office.target_id)  # the owner has made it
+    await ok(office.ask("editor", "PUT", posts, {**plan, "text": "other words"}))
+    assert not await goes_out(target()) and "another project now" in office.db.one("SELECT error FROM targets WHERE id=?", target())["error"]
+    office.db.update("accounts", office.account_id, brand_id=office.second)
+    await refused(office.ask("editor", "POST", f"/api/targets/{target()}/retry", {}), 404, "")
+    await ok(office.ask("owner", "POST", f"/api/targets/{target()}/retry", {}))  # somebody who is in both projects says so
+    assert await goes_out(target())
+    await ok(office.ask("editor", "POST", f"{posts}/move", {"scheduled_at": "2100-01-01T10:00"}))
+    assert not await goes_out(target())
+    office.db.run("UPDATE targets SET status='queued'")
+    await ok(office.ask("owner", "POST", f"{posts}/move", {"scheduled_at": "2100-01-01T10:00"}))
+    assert await goes_out(target())
+    office.db.run("DELETE FROM targets")
+    made = await ok(office.client.post("/api/posts", json=plan, headers={"Authorization": f"Bearer {key}"}))
+    assert not await goes_out(made["targets"][0]["id"])  # a key of the owner, but for one project
+    assert "released_by" not in made
+
+
+async def test_the_last_project_takes_the_shared_connection_along(office):
+    vault = office.client.app.state.vault
+    office.db.set_setting("twitch", vault.seal({"user_id": "77", "login": "mia"}))
+    third = (await office.ask("owner", "POST", "/api/brands", {"name": "Third"})).json()["id"]
+    for brand in (office.second, third):
+        office.db.of(brand).set_setting("twitch_shared", True)
+    office.db.run("DELETE FROM accounts WHERE brand_id=?", office.second)
+    await ok(office.ask("owner", "DELETE", f"/api/brands/{office.second}"))
+    assert vault.open(office.db.setting("twitch"))["user_id"] == "77"
+    await ok(office.ask("owner", "DELETE", f"/api/brands/{third}"))
+    assert vault.open(office.db.setting("twitch")) == {}
+
+
+async def test_a_long_story_of_a_foreign_server_is_cut(office, monkeypatch):
+    """It is stored, and sent to everybody who opens the page."""
+    async def verify(_secrets, _options):
+        raise NeedsLogin("no " * 100_000)
+
+    monkeypatch.setitem(DRIVERS, "mastodon", dataclasses.replace(DRIVERS["mastodon"], verify=verify))
+    made = await ok(office.ask("owner", "POST", "/api/accounts", {"brand_id": 1, "platform": "mastodon", "label": "M", "secrets": {"server": "x.example", "token": "t"}}))
+    assert len(made["status_note"]) == 1000
+    message, _ = office.client.publisher.explain("x", office.db.one("SELECT * FROM accounts WHERE id=?", made["id"]), DriverError("no " * 100_000))
+    assert len(message) == 1000

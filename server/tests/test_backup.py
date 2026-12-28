@@ -723,7 +723,7 @@ async def test_a_backup_of_version_0_1(empty, tmp_path, monkeypatch, own_key):
         await ok(client.post("/api/login", json={"password": PASSWORD}))
         state = await ok(client.get("/api/state"))
         assert state["me"]["owner"] and state["language"] == "de" and state["pause"] is True and not state["names"]
-        assert vault.open(db.one("SELECT secrets FROM accounts")["secrets"]) == SECRETS and vault.open(db.of(2).setting("twitch")) == {"refresh": "r0"}
+        assert vault.open(db.one("SELECT secrets FROM accounts")["secrets"]) == SECRETS and vault.open(db.setting("twitch")) == {"refresh": "r0"}
         assert db.of(2).setting("live_memory")["restored"] and files(empty.media_dir) == {"a.jpg": b"picture"}
         await made(client)
 
@@ -743,7 +743,7 @@ async def test_the_kept_state_is_of_version_0_1(source, tmp_path):
         assert (await ok(client.post("/api/backup/before")))["name"] == ""
     async with opened(source.config) as client:
         assert [brand["name"] for brand in client.db.all("SELECT name FROM brands ORDER BY id")] == ["A", "B"] and client.db.all("SELECT * FROM sessions") == []
-        assert client.db.setting("pause") is True and client.app.state.vault.open(client.db.of(2).setting("twitch")) == {"refresh": "r0"}
+        assert client.db.setting("pause") is True and client.app.state.vault.open(client.db.setting("twitch")) == {"refresh": "r0"}
         await refused(sent(client, b"x"), 401, "sign in")
         await ok(client.post("/api/login", json={"password": PASSWORD}))
         assert (await client.get("/api/posts", headers={"Authorization": "Bearer cwk_old"})).status_code == 200

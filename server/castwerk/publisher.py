@@ -107,9 +107,16 @@ class Publisher:
         self.beat = time.monotonic()  # the last sign of life of the main loop
         self._limits = {
             "browser": Places(config.max_browsers),
-            "token": Places(4),
             "phone": Places(1),
         }
+
+    def _place(self, account_id: int, method: str) -> Places:
+        """Browsers and the phone are shared by all. But the server of an account can take as long as it likes, and somebody may
+        have chosen it for that. So every project has places of its own for these."""
+        if method != "token":
+            return self._limits[method]
+        account = self.db.one("SELECT brand_id FROM accounts WHERE id=?", account_id)
+        return self._limits.setdefault(f"token {account['brand_id'] if account else 0}", Places(4))
 
     def setting(self, key: str):
         return self.db.setting(key, SETTINGS[key])
@@ -240,7 +247,7 @@ class Publisher:
         if self._foreign(target["id"]):
             self._finish(
                 target["id"], "failed", error="The account of this post belongs to another project now",
-                hint="Somebody who is in both projects can open the post and move it to the project of the account.",
+                hint="Somebody who is in both projects can press “Post it now”.",
             )
             return
         driver = DRIVERS.get(target["platform"])
@@ -267,10 +274,11 @@ class Publisher:
         self._launch(target["id"], target["account_id"], "auto")
 
     def _foreign(self, target_id: int) -> bool:
-        """The account has moved to another project, or whoever wrote this post was taken out of the one it is in."""
+        """The account has moved to another project, or it was in another one from the start. Then whoever stands behind the post has
+        to belong there still: neither somebody who was taken out of it, nor somebody who has changed the words without ever being in it."""
         return self.db.one(
             "SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id JOIN accounts a ON a.id=t.account_id WHERE t.id=? AND a.brand_id<>p.brand_id"
-            " AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.created_by AND (u.owner=1 OR EXISTS"
+            " AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.released_by AND (u.owner=1 OR EXISTS"
             " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=a.brand_id)))", target_id,
         ) is not None
 
@@ -320,7 +328,7 @@ class Publisher:
                 "posts", brand_id=post["brand_id"], title=post["title"], text=post["text"], link=post["link"],
                 media=post["media"], status="scheduled", scheduled_at=clock.iso(due), timezone=post["timezone"],
                 repeat=post["repeat"], repeat_day=anchor, repeat_time=time_of_day, repeat_until=post["repeat_until"],
-                created_by=post["created_by"], created_at=stamp, updated_at=stamp,
+                created_by=post["created_by"], released_by=post["released_by"], created_at=stamp, updated_at=stamp,
             )
             for target in targets:
                 self.db.insert(
@@ -339,11 +347,12 @@ class Publisher:
 
     def free(self, account_id: int, method: str) -> bool:
         """Whether something else may use this account: no post works with it or needs it soon, and there is a place left."""
-        return account_id not in self._busy_accounts and account_id not in self._wanted and not self._limits[method].locked() and not self._due(account_id, KEEP_FREE)
+        busy = account_id in self._busy_accounts or account_id in self._wanted
+        return not busy and not self._place(account_id, method).locked() and not self._due(account_id, KEEP_FREE)
 
     def needed(self, account_id: int, method: str) -> bool:
         """Whether a post or the user waits for what borrow() has taken."""
-        return self._limits[method].waiting > 0 or account_id in self._wanted or self._due(account_id)
+        return self._place(account_id, method).waiting > 0 or account_id in self._wanted or self._due(account_id)
 
     @asynccontextmanager
     async def for_the_user(self, account_id: int, seconds: float = 20) -> AsyncIterator[None]:
@@ -371,7 +380,7 @@ class Publisher:
         self._lent.add(account_id)
         try:
             self.bus.send("accounts")
-            async with self._limits[method]:
+            async with self._place(account_id, method):
                 yield
         finally:
             self._busy_accounts.discard(account_id)
@@ -392,6 +401,7 @@ class Publisher:
         self.bus.send("target", target=target_id)
 
     def _finish(self, target_id: int, status: str, url: str = "", error: str = "", hint: str = "", shot: str = "") -> None:
+        url = url[:2000]
         self.db.update(
             "targets", target_id, status=status, url=url, error=error, hint=hint, shot=shot, finished_at=clock.iso(clock.now())
         )
@@ -498,7 +508,7 @@ class Publisher:
             self._displace(target_id, account["id"], method)
         try:
             job = await self._job(target, account, post, driver, mode)
-            async with self._limits[method]:
+            async with self._place(account["id"], method):
                 result = await asyncio.wait_for(driver.publish(job), JOB_TIMEOUT + job.patience)
         except StopBeforeSending as stop:
             shot = getattr(stop, "shot", "")
@@ -569,7 +579,7 @@ class Publisher:
     def explain(self, what: str, account: dict, error: Exception) -> tuple[str, str]:
         """What to tell the user: (message, hint). An account that needs them is marked."""
         hint = getattr(error, "hint", "")
-        message = str(error).strip() or ("this took too long" if isinstance(error, TimeoutError) else type(error).__name__)
+        message = str(error).strip()[:1000] or ("this took too long" if isinstance(error, TimeoutError) else type(error).__name__)
         known = isinstance(error, (DriverError, MediaError, BrowserError, PhoneError))
         if not known:
             LOG.error("%s failed: %s", what, self.vault.hide("".join(traceback.format_exception(error)), account["secrets"]))

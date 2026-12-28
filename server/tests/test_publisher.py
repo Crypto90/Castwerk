@@ -1210,3 +1210,29 @@ def test_the_address_of_the_phone_stays_with_its_owner(station):
     for error in (PhoneError("ConnectError: device 192.168.1.20:5555 not online"), KeyError("192.168.1.20:5555")):
         message, _ = station.publisher.explain("x", station.db.one("SELECT * FROM accounts WHERE id=?", account), error)
         assert "192.168" not in message and "phone" in message
+
+
+async def test_a_slow_server_only_holds_up_its_own_project(station):
+    """Somebody has chosen it for their accounts, and it may take its time on purpose."""
+    second = station.db.insert("brands", name="Second", created_at="now")
+    release = asyncio.Event()
+
+    async def behave(job):
+        if job.text != "of somebody else":
+            await release.wait()
+        return Result("https://fake.example/1")
+
+    station.behave = behave
+    slow = [station.post(station.account(), text="slow") for _ in range(5)]
+    account = station.account()
+    station.db.update("accounts", account, brand_id=second)
+    other = station.post(account, text="of somebody else")
+    station.db.run("UPDATE posts SET brand_id=? WHERE text='of somebody else'", second)
+    station.publisher.tick()
+    async with asyncio.timeout(5):
+        while station.target(other)["status"] != "done":
+            await asyncio.sleep(0.01)
+    assert sum(station.target(target)["status"] == "running" for target in slow) == 5 and station.publisher._place(1, "token").waiting == 1
+    release.set()
+    await station.idle()
+    assert all(station.target(target)["status"] == "done" for target in slow)

@@ -231,6 +231,7 @@ function EditSheet({ account, brands, onClose }: { account: Account; brands: Bra
   const change = (values: Partial<Account>) => setChanged({ ...changed, ...values })
   const setOptions = (options: Options) => change({ options })
   const form = useId()
+  const planned = store.state.names && brand !== account.brand_id && store.posts.some((post) => ['scheduled', 'live'].includes(post.state) && post.targets.some((target) => target.account_id === account.id))
   const save = async (event: FormEvent) => {
     event.preventDefault()
     if (await store.act(async () => { await patch(`/accounts/${account.id}`, { label, brand_id: brand, options: clean(options), secrets }); await store.reload('accounts') }, t('Saved'))) onClose()
@@ -250,6 +251,7 @@ function EditSheet({ account, brands, onClose }: { account: Account; brands: Bra
           <Field label={t('Name')}>{(field) => <input id={field} className="input" maxLength={80} value={label} onChange={(e) => change({ label: e.target.value })} />}</Field>
           {brands.length > 1 && <ProjectField brands={brands} value={brand} onChange={(brand_id) => change({ brand_id })} />}
         </div>
+        {planned && <p className="note">{t('Posts that are planned for this account stay in the old project. They only go out if whoever planned them is in the new one too.')}</p>}
         <OptionFields options={[MODE(platform)]} values={options} onChange={setOptions} />
         <div className="side-by-side">
           <Limit label={t('Most posts in 24 hours')} help={platform.daily_limit ? t('Empty: {usual}. 0 means no limit.', { usual: platform.daily_limit }) : t('Empty or 0 means no limit.')} max={1000} value={options.daily_limit} onChange={(value) => setOptions({ ...options, daily_limit: value })} />

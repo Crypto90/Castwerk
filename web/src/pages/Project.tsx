@@ -34,7 +34,7 @@ export const NameAndColor = ({ name, color, onChange, fresh }: { name: string; c
 )
 
 function Basics({ brand, shared }: { brand: Brand; shared: boolean }) {
-  const { act, accounts, brands, me, reload } = useStore()
+  const { act, accounts, brands, me, posts, reload } = useStore()
   const [changed, setChanged] = useState<Partial<Brand>>({}) // the rest follows what somebody else may change meanwhile
   const [time, setTime] = useState('18:00')
   const { name, color, phone, slots } = { ...brand, ...changed }
@@ -51,7 +51,8 @@ function Basics({ brand, shared }: { brand: Brand; shared: boolean }) {
       setChanged({})
     }, t('Saved'))
   }
-  const remove = () => confirm(t('Delete the project {name}?', { name: brand.name })) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') })
+  const lost = posts.filter((post) => post.brand_id === brand.id).length
+  const remove = () => confirm(`${t('Delete the project {name}?', { name: brand.name })}${lost ? `\n\n${t('Its posts and drafts are deleted too, also those of other people: {count}. What is online stays online.', { count: lost })}` : ''}`) && act(async () => { await del(`/brands/${brand.id}`); await reload('brands') })
   return (
     <form className="panel stack" onSubmit={save}>
       <h2>{t('Name and posting times')}</h2>
@@ -106,12 +107,16 @@ function TextBlocks({ brand }: { brand: Brand }) {
 }
 
 function Messages({ brand }: { brand: Brand }) {
-  const { act } = useStore()
+  const { act, onEvent } = useStore()
   const path = `/brands/${brand.id}/settings`
   const [stored, setStored] = useState<BrandSettings>()
   const [draft, setDraft] = useState<BrandSettings>({ notify_url: '', notify_on: 'problems', notify_by: '' })
   const take = (settings: BrandSettings) => { setStored(settings); setDraft(settings) }
-  useEffect(() => void get<BrandSettings>(path).then(take, () => {}), [path])
+  const load = useCallback(() => void get<BrandSettings>(path).then(take, () => {}), [path])
+  useEffect(load, [load])
+  // The address goes with whoever has entered it, when they do not manage the project any more.
+  const typed = !!stored && (draft.notify_url !== stored.notify_url || draft.notify_on !== stored.notify_on)
+  useEffect(() => onEvent((event) => { if (event.kind === 'people' && !typed) load() }), [onEvent, load, typed])
   const save = (event: FormEvent) => {
     event.preventDefault()
     act(async () => take(await put<BrandSettings>(path, draft)), t('Saved'))

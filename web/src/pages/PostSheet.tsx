@@ -5,7 +5,7 @@ import { fileAddress } from '../installation'
 import { t, type Text } from '../language'
 import { BrowserScreen, PhoneScreen } from '../Live'
 import { withScheme } from '../link'
-import { AccountBadge, PostStatus, useFinisher } from '../members'
+import { AccountBadge, PostStatus, useConnects, useFinisher } from '../members'
 import { useOpened } from '../opened'
 import { go } from '../route'
 import { useStore } from '../store'
@@ -100,6 +100,7 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
     return ok
   }
   const visible = method === 'browser' ? !!account?.window : method === 'phone'
+  const connects = useConnects()(account ?? { brand_id: 0, platform: '' })
   const somebody = useFinisher()(target, post.brand_id) // who presses the button, if it is not this person
   // Somebody else can be faster, or take away the role. Then the row says how it stands, and what was open for it closes.
   const answerable = ['waiting', 'uncertain', 'failed', 'missed'].includes(status)
@@ -122,6 +123,7 @@ function TargetRow({ post, target }: { post: Post; target: Target }) {
       {target.error && <p className={`note ${status === 'queued' ? 'warn' : status === 'cancelled' ? '' : 'bad'}`}>{target.error}{status === 'queued' && target.due_at && ` ${t('Next try at {time}.', { time: clockTime(target.due_at, store.settings.timezone) })}`}</p>}
       {status === 'waiting' && somebody
         ? <p className="note">{somebody}</p>
+        : status === 'failed' && account?.status === 'needs_login' && !connects.mine ? <p className="small muted">{connects.who}</p>
         : target.hint && !later && <p className="small muted">{target.hint}</p>}
       {target.url && <a className="row" style={{ gap: 6 }} href={target.url} target="_blank" rel="noreferrer"><Icon name="out" size={15} /><span className="clip">{target.url}</span></a>}
 

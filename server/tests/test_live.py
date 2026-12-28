@@ -2,6 +2,7 @@
 """Posts that go out when the stream starts: never twice for one evening, and never for a stream that is long running."""
 
 import asyncio
+import time
 import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
@@ -594,6 +595,7 @@ async def test_what_the_page_shows(connected, twitch):
 
 
 async def test_what_the_page_shows_with_obs_alone(desk):
+    ApiKeys(desk.db).create("OBS", 1, desk.db.insert("users", name="Mia", owner=1, created_at="now"))
     desk.arm()
     desk.watcher.announced({})
     await desk.pass_time(30)
@@ -924,3 +926,25 @@ async def test_words_do_not_reach_an_account_of_another_project(office):
                 await asyncio.sleep(0.02)
                 await watcher.look()
         assert newest == text
+
+
+def test_filling_in_takes_no_time():
+    """An editor may send any text, and everybody else waits for it."""
+    for around in (" ", "-", " - ", "\t", "#", "(", "*", "_", "„", "{game}", "{title} ", "{title}#", "({title})", ", {game}"):
+        many = (around * 50_000)[:50_000]
+        for text in (f"{{title}}{many}", f"{many}{{title}}", f"{around * 10_000}{{title}}{')' * 10_000}", f"x{many}{{title}}{many}x", f"{{title}}x{many}x"):
+            start = time.perf_counter()
+            fill(text, {})
+            assert time.perf_counter() - start < 0.5, (around, text[:20])
+
+
+async def test_a_script_that_is_gone_is_not_heard_any_more(desk):
+    """Whoever had made it is no manager any more, so nothing tells Castwerk about the next stream, and the page has to say so."""
+    keys = ApiKeys(desk.db)
+    user = desk.db.insert("users", name="Mia", owner=1, created_at="now")
+    key, _ = keys.create("OBS", 1, user, scope="live")
+    desk.db.update("api_keys", key, used_at="2027-01-01T00:00:00Z")
+    desk.watcher.announced({})
+    assert desk.watcher.public()["heard"]
+    desk.db.run("DELETE FROM api_keys")
+    assert not desk.watcher.public()["heard"]

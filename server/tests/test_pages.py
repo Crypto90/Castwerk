@@ -989,3 +989,42 @@ async def test_a_post_that_still_counts_for_the_limits(config, interface):
             await expect(sheet.get_by_role("button", name="Duplicate")).to_be_visible()
             await expect(sheet.get_by_role("button", name="Delete")).to_have_count(int(free))
             await expect(note).to_have_count(int(not free))
+
+
+@pytest.mark.parametrize(("name", "closed_off", "platform", "says"), [
+    ("Ellie", True, "instagram", "A manager of this project has to connect this account again first."), ("Ellie", False, "instagram", "The owner has to connect"),
+    ("Max", False, "instagram", "The owner has to connect"), ("Max", True, "instagram", "Open the account"), ("Ellie", False, "bluesky", "A manager of this project has"),
+    ("Max", False, "bluesky", "Open the account"), ("Owner", False, "instagram", "Open the account"),
+])
+async def test_who_connects_an_account_again(config, interface, monkeypatch, name, closed_off, platform, says):
+    """The advice of the server is for whoever can follow it."""
+    monkeypatch.setattr(Browsers, "locked", property(lambda _self: closed_off))
+    async with office(config, interface, "Ellie", "Max") as at:
+        account = at.account(platform)
+        at.db.update("accounts", account, status="needs_login")
+        number = at.post((account, "post", "failed", {}))
+        at.db.run("UPDATE targets SET error='signed out', hint='Open the account, finish what the page asks for, then try again.'")
+        await at.be(name)
+        await at.page.goto(f"/#/post/{number}")
+        await expect(at.page.get_by_role("dialog").get_by_text("signed out")).to_be_visible()
+        [hint] = await at.page.get_by_role("dialog").locator(".target p.small.muted").all_inner_texts()
+        assert hint.startswith(says)
+
+
+async def test_the_number_at_the_planner(config, interface):
+    """What waits for a manager is on the page of an editor, but it does not wait for them."""
+    async with office(config, interface, "Ellie", "Max") as at:
+        at.post((at.account("instagram", mode="assist"), "post", "waiting", {}))
+        at.post((at.account("bluesky"), "post", "failed", {}))
+        for name, count in (("Max", "2"), ("Ellie", "1")):
+            await at.be(name)
+            await at.page.goto("/#/plan")
+            await expect(at.page.get_by_title("Posts that need you")).to_have_text(count)
+
+
+async def test_where_the_files_are(config, interface):
+    async with office(config, interface, "Ellie") as at:
+        await at.be("Ellie")
+        await at.page.goto("/#/media")
+        await expect(at.page.get_by_text("Everybody in the project can see it")).to_be_visible()
+        await expect(at.page.get_by_text("on your own machine")).to_have_count(0)

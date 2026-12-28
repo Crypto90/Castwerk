@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { t } from './language'
 import { useStore } from './store'
-import type { Post, Target } from './types'
+import type { Account, Post, Target } from './types'
 import { Badge, Empty, Icon, Status } from './ui'
 
 /** Says who presses the last button for an account, or '' when it is the one who is looking. A window takes a manager, and only
@@ -15,6 +15,19 @@ export function useFinisher() {
     if (method === 'phone') return t('The owner finishes this post on the phone.')
     if (method === 'browser' && !store.state.locked) return t('The owner finishes this post.')
     return store.may(account?.brand_id, 'manager') && store.may(brand, 'manager') ? '' : t('A manager of this project finishes this post.')
+  }
+}
+
+/** Whether this person can connect an account again, and who does it otherwise. */
+export function useConnects() {
+  const store = useStore()
+  return ({ brand_id, platform }: Pick<Account, 'brand_id' | 'platform'>): { mine: boolean; who: string } => {
+    const method = store.platform(platform)?.method
+    const managers = method === 'token' || (method === 'browser' && !!store.state.locked)
+    return {
+      mine: store.me.owner || (managers && store.may(brand_id, 'manager')),
+      who: managers ? t('A manager of this project has to connect this account again first.') : t('The owner has to connect this account again first.'),
+    }
   }
 }
 

@@ -16,6 +16,7 @@ Two rules keep this safe when something is added later:
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import unicodedata
 from contextvars import ContextVar
@@ -72,14 +73,22 @@ class Person:
     key_id: int | None = None
     scope: str = ""  # of the key, see keys.py
 
+    @property
+    def releases(self) -> int:
+        """Who stands behind a post, see Publisher._foreign. The key of one project says nothing about any other one."""
+        return 0 if self.key_id is not None and not self.owner else self.id or 0
+
     def may(self, brand_id: int | None, role: str = EDITOR) -> bool:
         return self.owner or RANK.get(self.roles.get(brand_id, ""), 0) >= RANK[role]
+
+
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")  # the others have a category of their own
 
 
 def plain_name(name: str) -> str:
     """Written in one way only, and without characters that nobody can see. Otherwise two people could look the same, and
     somebody could not sign in with a name that looks right on their screen."""
-    shown = "".join(sign for sign in unicodedata.normalize("NFKC", name) if unicodedata.category(sign) not in ("Cc", "Cf", "Zl", "Zp"))
+    shown = "".join(sign for sign in unicodedata.normalize("NFKC", name) if unicodedata.category(sign) not in ("Cc", "Cf", "Zl", "Zp") and not UNSEEN.match(sign))
     return " ".join(shown.split())
 
 

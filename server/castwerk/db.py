@@ -174,6 +174,8 @@ SCHEMA = [
         PRIMARY KEY (brand_id, key));
     ALTER TABLE sessions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
     ALTER TABLE posts ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    -- Who has planned, changed or started it last, so who stands behind what it says now. 0 is the key of one project.
+    ALTER TABLE posts ADD COLUMN released_by INTEGER NOT NULL DEFAULT 0;
     -- Without a brand: a file whose project is gone, and a key from before there were projects. Both belong to the owner.
     ALTER TABLE media ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL;
     ALTER TABLE api_keys ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE CASCADE;
@@ -187,7 +189,7 @@ SCHEMA = [
         FROM settings WHERE key='password' AND json_type(value)='text';
     UPDATE sessions SET user_id=(SELECT MIN(id) FROM users);
     UPDATE api_keys SET user_id=(SELECT MIN(id) FROM users);
-    UPDATE posts SET created_by=(SELECT MIN(id) FROM users);
+    UPDATE posts SET created_by=(SELECT MIN(id) FROM users), released_by=COALESCE((SELECT MIN(id) FROM users), 0);
     INSERT INTO brand_settings(brand_id, key, value)
         SELECT b.id, s.key, s.value FROM brands b JOIN settings s
         ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');

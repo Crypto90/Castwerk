@@ -324,6 +324,7 @@ class Endless(httpx.AsyncByteStream):
 @pytest.mark.parametrize(("stream", "more", "words"), [
     (Endless(b" " * 65536, 0), {}, "DecodingError"), (Endless(b" ", 0.01), {}, "ReadTimeout"),
     (None, {"content": gzip.compress(b" " * 40_000_000), "headers": {"Content-Encoding": "gzip"}}, "DecodingError"),
+    (None, {"content": gzip.compress(gzip.compress(b" " * 1_000)), "headers": {"Content-Encoding": "gzip, gzip"}}, "DecodingError"),
 ])
 async def test_an_answer_without_an_end(monkeypatch, stream, more, words):
     """Anybody may enter an address here. Its answer must not take the memory or the time of all others."""

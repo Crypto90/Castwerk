@@ -33,7 +33,7 @@ export function Library() {
       <Dropzone brand={project.id} />
       {store.brands.length > 1 && <p className="small muted">{t('New files belong to the project {brand}.', { brand: project.name })}</p>}
       {shown.length ? <div className="tiles" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>{shown.map((item) => <Tile key={item.id} item={item} onClick={() => { store.want([item.id]); setOpen(item) }}>{theirs(item) && <span className="tag mark">{t('Another project')}</span>}</Tile>)}</div>
-        : !store.older && <Empty title={t('No files yet')}><p>{t('Everything you upload stays on your own machine and can be used in as many posts as you like.')}</p></Empty>}
+        : !store.older && <Empty title={t('No files yet')}><p>{store.state.names ? t('Everything you upload is stored in this Castwerk. Everybody in the project can see it and use it in posts.') : t('Everything you upload stays on your own machine and can be used in as many posts as you like.')}</p></Empty>}
       <OlderFiles />
       {open && (
         <Sheet title={open.name} wide={720} onClose={() => setOpen()} footer={

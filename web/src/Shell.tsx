@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { put } from './api'
 import { t, type Text } from './language'
-import { NoProject } from './members'
+import { NoProject, useConnects, useFinisher } from './members'
 import { go, useRoute } from './route'
 import { useStore } from './store'
 import { Icon, Toasts, useNow, type IconName } from './ui'
@@ -12,7 +12,6 @@ import { Library } from './pages/Library'
 import { Planner, openWork } from './pages/Planner'
 import { PostSheet } from './pages/PostSheet'
 import { SettingsPage } from './pages/Settings'
-import type { Account } from './types'
 
 const PAGES: [string, Text, IconName][] = [
   ['plan', 'Planner', 'plan'], ['compose', 'New post', 'write'], ['media', 'Media', 'media'], ['accounts', 'Accounts', 'people'], ['settings', 'Settings', 'gear'],
@@ -39,13 +38,10 @@ export function Shell({ onSignedOut }: { onSignedOut: () => void }) {
   const store = useStore()
   const { page, id, query } = useRoute()
   const running = store.posts.flatMap((post) => post.targets).filter((target) => target.status === 'running')
-  const waiting = useMemo(() => openWork(store.posts, store.account).length, [store.posts, store.accounts])
-  // The phone belongs to the owner, and a manager gets no window where it is not closed off.
-  const connects = ({ brand_id, platform }: Account) => {
-    const method = store.platform(platform)?.method
-    return store.me.owner || (store.may(brand_id, 'manager') && (method === 'token' || (method === 'browser' && !!store.state.locked)))
-  }
-  const needLogin = store.accounts.filter((account) => account.status === 'needs_login' && connects(account)).length
+  const finisher = useFinisher()
+  const connects = useConnects()
+  const waiting = openWork(store.posts, store.account).filter(({ post, target }) => target.status !== 'waiting' || !finisher(target, post.brand_id)).length
+  const needLogin = store.accounts.filter((account) => account.status === 'needs_login' && connects(account).mine).length
   useLosses()
   const lost = !store.brands.length // not in any project, so there is nothing to see
   const now = useNow()

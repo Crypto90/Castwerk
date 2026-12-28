@@ -256,4 +256,7 @@ export const pages = {
   'Nothing happened yet.': 'Noch nichts passiert.',
   'What Castwerk saw last': 'Was Castwerk zuletzt gesehen hat',
   'For 24 hours, only a manager can delete this post. Until then it counts for the limits of its account.': '24 Stunden lang kann nur die Projektleitung diesen Beitrag löschen. So lange zählt er für die Grenzen seines Kontos.',
+  'A manager of this project has to connect this account again first.': 'Die Projektleitung muss dieses Konto zuerst neu verbinden.',
+  'The owner has to connect this account again first.': 'Der Admin muss dieses Konto zuerst neu verbinden.',
+  'Everything you upload is stored in this Castwerk. Everybody in the project can see it and use it in posts.': 'Alles, was du hochlädst, liegt in diesem Castwerk. Alle im Projekt können es sehen und in Beiträgen verwenden.',
 } as const

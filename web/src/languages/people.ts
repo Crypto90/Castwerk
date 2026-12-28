@@ -31,7 +31,6 @@ export const people = {
   'Without a project they can sign in, but see nothing yet.': 'Ohne Projekt kann die Person sich anmelden, sieht aber noch nichts.',
   'May do everything in every project, invite and remove people, and make a backup with all accounts in it.': 'Darf in jedem Projekt alles, lädt Leute ein, entfernt sie und kann eine Sicherung mit allen Konten machen.',
   'An owner can also remove you. Only choose this for somebody you trust with everything.': 'Ein Admin kann auch dich entfernen. Nimm das nur für jemanden, dem du alles anvertraust.',
-  'The keys {name} has made where they are no manager any more stop working, for example the script in OBS.': 'Schlüssel, die {name} erstellt hat, funktionieren überall dort nicht mehr, wo die Projektleitung wegfällt, zum Beispiel das Skript in OBS.',
   'Password forgotten? With a new link they choose another one. Until then the old one still works.': 'Passwort vergessen? Mit einem neuen Link wählt die Person ein anderes. Bis dahin gilt das alte weiter.',
   'Create the link': 'Link erstellen',
   'Remove {name}? The link stops working.': '{name} entfernen? Der Link funktioniert dann nicht mehr.',
@@ -73,4 +72,7 @@ export const people = {
   'Posts to it go through an Android phone. The owner of this Castwerk connects one.': 'Beiträge dafür gehen über ein Android-Handy raus. Das verbindet der Admin dieses Castwerks.',
   'A manager of this project looks after its name, posting times, messages and the start of the stream.': 'Um Name, Postzeiten, Nachrichten und den Start des Streams kümmert sich die Projektleitung.',
   'The messages go to an address that {name} has entered. If you enter another one, they go there instead.': 'Die Nachrichten gehen an eine Adresse, die {name} eingetragen hat. Trägst du eine andere ein, gehen sie dorthin.',
+  'Posts that are planned for this account stay in the old project. They only go out if whoever planned them is in the new one too.': 'Beiträge, die für dieses Konto geplant sind, bleiben im alten Projekt. Sie gehen nur raus, wenn die Person, die sie geplant hat, auch im neuen ist.',
+  'Its posts and drafts are deleted too, also those of other people: {count}. What is online stays online.': 'Seine Beiträge und Entwürfe werden mit gelöscht, auch die von anderen: {count}. Was online ist, bleibt online.',
+  'The keys {name} has made where they are no manager any more stop working, for example the script in OBS. Messages of these projects no longer go to an address they have entered.': 'Schlüssel, die {name} erstellt hat, funktionieren überall dort nicht mehr, wo die Projektleitung wegfällt, zum Beispiel das Skript in OBS. Nachrichten dieser Projekte gehen nicht mehr an eine Adresse, die diese Person eingetragen hat.',
 } as const

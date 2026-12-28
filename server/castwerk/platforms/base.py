@@ -261,6 +261,8 @@ ANSWER_TIME = 60
 async def ask(client: httpx.AsyncClient, method: str, address: str, **more) -> httpx.Response:
     """Like client.request, for a server that somebody has chosen: its answer may be endless, or tiny and huge once it is unpacked."""
     async with client.stream(method, address, **more) as reply:
+        if len(reply.headers.get_list("content-encoding", split_commas=True)) > 1:  # packed twice, a few bytes become gigabytes in one step
+            raise httpx.DecodingError("the answer is too large")
         parts, size = [], 0
         try:
             async with asyncio.timeout(ANSWER_TIME):
