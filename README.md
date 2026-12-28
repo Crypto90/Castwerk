@@ -62,7 +62,7 @@ You need Docker or Podman, about 4 GB of free memory and 6 GB of disk space.
 ### Docker
 
 ```bash
-git clone https://github.com/Crypto90/multi_story_post.git castwerk
+git clone https://github.com/Crypto90/Castwerk.git castwerk
 ```
 
 ```bash
