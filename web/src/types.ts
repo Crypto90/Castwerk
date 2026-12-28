@@ -79,7 +79,15 @@ export type Account = {
 }
 export type Slot = { weekday: number; time: string }
 export type Snippet = { id: number; name: string; text: string }
-export type Brand = { id: number; name: string; color: string; slots: Slot[]; snippets: Snippet[] }
+/** A project, called “brand” in the code and in the API. `phone`: may use the phone from the settings although others work in it. */
+export type Brand = { id: number; name: string; color: string; phone: 0 | 1; slots: Slot[]; snippets: Snippet[] }
+/** What belongs to one project, for its managers: GET and PUT /brands/{id}/settings */
+/** `notify_by`: the owner has entered the address, and only an owner can see it */
+export type BrandSettings = { notify_url: string; notify_on: 'problems' | 'all' | 'never'; notify_by: string }
+/** A manager connects accounts and opens their windows. An editor writes and plans posts. The owner may do everything. */
+export type Role = 'manager' | 'editor'
+export type Me = { id: number; name: string; owner: boolean; projects: Record<string, Role> }
+export type Person = Me & { invited: boolean; link_open: boolean; seen_at: string | null; created_at: string }
 export type Media = {
   id: number
   name: string
@@ -94,6 +102,8 @@ export type Media = {
   pages: number
   /** Made with the picture editor, which can open it again */
   design: string
+  /** The project it belongs to. Another one may use it too, then its members see it but cannot change it. */
+  brand_id: number | null
   created_at: string
 }
 export type TargetStatus =
@@ -108,6 +118,8 @@ export type Target = {
   due_at: string | null
   attempts: number
   finished_at: string | null
+  /** When the last button was pressed */
+  committed_at: string | null
   url: string
   error: string
   hint: string
@@ -134,16 +146,14 @@ export type Post = {
   repeated: number // its follow-up is planned already
   targets: Target[]
   updated_at: string
+  /** Who has written it, empty for old posts and for people who are gone */
+  made_by: string
 }
 export type Settings = {
   grace_minutes: number
   timezone: string
-  notify_url: string
-  notify_on: 'problems' | 'all' | 'never'
   cache_gb: number
   pause: boolean
-  /** '' is that of the browser */
-  language: '' | 'en' | 'de'
   checkup: 'never' | 'weekly'
   /** 0 = Monday */
   checkup_day: number
@@ -153,8 +163,13 @@ export type State = {
   /** true until a password was chosen */
   setup: boolean
   signed_in: boolean
-  /** The one of the settings, or '' for that of the browser */
-  language: string
+  /** The one this person has chosen, or '' for that of the browser. PUT /me changes it. */
+  language: '' | 'en' | 'de'
+  /** More than one person can sign in, so the sign-in page has to ask for a name */
+  names: boolean
+  me?: Me
+  /** The windows of the accounts are safe for managers. Without that only the owner may open them. */
+  locked?: boolean
   /** Changes with every restore, see installation.ts */
   installation?: string
   version?: string
@@ -169,6 +184,7 @@ export type LogLine = { id: number; at: string; level: 'info' | 'warning' | 'err
 export type Check = { account_id: number; post_type: string; errors: string[]; notes: string[] }
 export type PhoneState = { address: string; own: boolean; connected: boolean; model: string; android: string; error: string }
 export type LiveState = {
+  brand_id: number
   twitch: { connected: boolean; login: string; error: string; ready: boolean; code: string; url: string; code_error: string }
   /** How many scripts for OBS were made */
   scripts: number
@@ -189,4 +205,4 @@ export type LiveState = {
   sample: Record<string, string>
   posts: number
 }
-export type ApiKey = { id: number; name: string; ending: string; scope: '' | 'live'; created_at: string; used_at: string | null }
+export type ApiKey = { id: number; name: string; ending: string; scope: '' | 'live'; brand_id: number | null; made_by: string | null; created_at: string; used_at: string | null }

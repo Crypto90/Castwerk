@@ -6,9 +6,10 @@ import {
 } from '../design/model'
 import { finish, loadPhoto } from '../design/photo'
 import { loadFonts } from '../design/type'
-import { Dropzone, OlderFiles, Tile } from '../Dropzone'
+import { Choices, Dropzone } from '../Dropzone'
 import { fileAddress } from '../installation'
 import { t, type Text } from '../language'
+import { ProjectSelect, useUsualProject } from '../members'
 import { go } from '../route'
 import { useStore } from '../store'
 import { addDays, dayKey, monday } from '../time'
@@ -23,6 +24,7 @@ const same = (one: Design, other: Design) => JSON.stringify(one) === JSON.string
 /** The picture editor. With an id it opens what a picture was made from, with `picture` in the query it puts a text on that one. */
 export function DesignPage({ id, query }: { id: number; query: URLSearchParams }) {
   const store = useStore()
+  const last = useUsualProject()
   const [item, setItem] = useState<Media | null | undefined>(() => (id ? store.file(id) : null))
   const [problem, setProblem] = useState('')
   const load = () => {
@@ -31,17 +33,23 @@ export function DesignPage({ id, query }: { id: number; query: URLSearchParams }
   }
   useEffect(() => { if (id && !item) load() }, [id])
 
+  const picture = Number(query.get('picture')) || 0
+  const keep = `castwerk-unsaved-design${id ? `-${id}` : picture ? `-on-${picture}` : ''}`
+  const deleted = !!id && !item // what somebody has changed on it may still be here
+
   if (problem) return <Empty title={t('The picture could not be loaded')}><p>{problem}</p><button type="button" className="btn" onClick={load}>{t('Try again')}</button></Empty>
   if (item === undefined) return null
-  if (id && !item) return <Empty title={t('This picture no longer exists')}><a className="btn" href="#/media">{t('Back to the media')}</a></Empty>
+  if (deleted && !sessionStorage.getItem(keep)) return <Empty title={t('This picture no longer exists')}><a className="btn" href="#/media">{t('Back to the media')}</a></Empty>
 
-  const usual = fresh(store.brand(Number(query.get('brand')) || Number(localStorage.getItem('brand'))) ?? store.brands[0], store.settings.timezone)
-  const picture = Number(query.get('picture')) || 0
+  // Made for a post, it belongs to the project of the post. Otherwise it stays in its own one.
+  const own = item && !query.has('post') && store.may(item.brand_id) ? store.brand(item.brand_id ?? 0) : undefined
+  const project = own?.id ?? (Number(query.get('brand')) || (deleted ? 0 : last.id))
+  const usual = fresh(store.brand(project) ?? last, store.settings.timezone)
   const start = item ? read(item.design, usual) : picture ? { ...usual, template: 'caption' as const, picture } : usual
   if (!start) {
     return <Empty title={t('This picture cannot be changed')}><p>{t('It was not made with this editor, or with a newer version of it.')}</p><button type="button" className="btn" onClick={() => go(`design?picture=${id}`)}>{t('Put text on it')}</button></Empty>
   }
-  return <Editor key={picture} item={item} start={start} keep={`castwerk-unsaved-design${id ? `-${id}` : picture ? `-on-${picture}` : ''}`} query={query} />
+  return <Editor key={picture} item={item} project={project} start={start} keep={keep} query={query} />
 }
 
 type Found = { id: number; tries: number; photo: HTMLCanvasElement | null; problem: '' | 'gone' | 'failed' }
@@ -106,12 +114,16 @@ function Choice<T extends string>({ label, options, value, onChange }: { label: 
   )
 }
 
-/** `start` is what was saved, or the suggestion for a new picture. `keep` is where the browser keeps what was not saved. */
-function Editor({ item, start, keep, query }: { item: Media | null; start: Design; keep: string; query: URLSearchParams }) {
+/** `start` is what was saved, or the suggestion for a new picture. `keep` is where the browser keeps what was not saved. `project` may be one
+ *  that is not there any more. */
+function Editor({ item, project, start, keep, query }: { item: Media | null; project: number; start: Design; keep: string; query: URLSearchParams }) {
   const store = useStore()
   const tz = store.settings.timezone
   const [unsaved] = useState(() => read(sessionStorage.getItem(keep) ?? '', start))
   const [base, setBase] = useState(start)
+  const [chosen, setChosen] = useState(project)
+  const usual = useUsualProject()
+  const home = store.brand(chosen) ?? usual
   const [design, setDesign] = useState(unsaved ?? start)
   const [offer, setOffer] = useState(!!item && !!unsaved)
   const [saved, setSaved] = useState(query.has('saved'))
@@ -123,7 +135,8 @@ function Editor({ item, start, keep, query }: { item: Media | null; start: Desig
   const half = useRef<{ item: Media; design: Design } | null>(null)
   const top = useRef<HTMLDivElement>(null)
   const [tries, setTries] = useState(0)
-  const { photo, problem, loading } = usePhoto(design.picture, tries)
+  const { photo, loading, ...found } = usePhoto(design.picture, tries)
+  const problem = design.picture && store.gone(design.picture) ? 'gone' : found.problem
   const later = useLater(design, 250)
   const set = (change: Partial<Design>) => setDesign((old) => ({ ...old, ...change }))
 
@@ -131,6 +144,8 @@ function Editor({ item, start, keep, query }: { item: Media | null; start: Desig
     if (same(design, base)) sessionStorage.removeItem(keep)
     else sessionStorage.setItem(keep, JSON.stringify(design))
   }, [design, base, keep])
+  const { want } = store
+  useEffect(() => { if (design.picture) want([design.picture]) }, [want, design.picture]) // somebody else may delete it meanwhile
   useEffect(() => {
     if (problem !== 'gone') return
     const without = (old: Design) => (old.picture === design.picture ? { ...old, picture: 0 } : old)
@@ -158,7 +173,7 @@ function Editor({ item, start, keep, query }: { item: Media | null; start: Desig
       // When only the second step failed, the picture is there already and must not be stored twice.
       if (!half.current) {
         const file = await finish(design, photo, fileName(design, dayKey(new Date(), tz), !!photo))
-        half.current = { item: await upload(file, () => {}, new AbortController().signal), design }
+        half.current = { item: await upload(file, () => {}, new AbortController().signal, home.id), design }
       }
       made = await put<Media>(`/media/${half.current.item.id}/design`, design)
       half.current = null
@@ -222,7 +237,7 @@ function Editor({ item, start, keep, query }: { item: Media | null; start: Desig
           <button type="button" className="btn small" disabled={busy} onClick={restart}>{t('Back to the saved picture')}</button>
         </div>
       )}
-      {lost && <p className="note warn" role="status">{t('The picture in the background was deleted. The design goes on without it.')}</p>}
+      {lost && <p className="note warn" role="status">{t('The picture in the background is not there any more. The design goes on without it.')}</p>}
       <div className="design" ref={top} inert={busy}>
         <div className="stack" style={{ gap: 18 }}>
           <section className="panel stack" aria-label={t('Template and format')}>
@@ -268,13 +283,15 @@ function Editor({ item, start, keep, query }: { item: Media | null; start: Desig
               </div>
             )}
             {long && <p className="small too-long" role="status">{t('A text is too long and ends with “…”.')}</p>}
+            {store.brands.length > 1 && !query.has('post') && <Field label={t('Belongs to the project')}>{(field) => <ProjectSelect id={field} value={home.id} onChange={setChosen} />}</Field>}
+            {home.id !== chosen && <p className="note warn" role="status">{t('This picture or its project is not there any more. What you save goes into the project {brand}.', { brand: home.name })}</p>}
             <button type="button" className="btn main-action" disabled={busy || loading || problem === 'failed'} onClick={save}>{busy ? t('Saving …') : t('Save the picture')}</button>
             {item && query.has('post') && same(design, base) && <button type="button" className="btn" disabled={busy} onClick={() => use(item, query)}>{t('Use in this post')}</button>}
             {item && <p className="small muted">{t('It becomes a new file. Posts with the old one keep it.')}</p>}
           </div>
         </section>
       </div>
-      {choosing && <Chooser onClose={() => setChoosing(false)} onChoose={(picture) => { set({ picture, shift: 50 }); setTries(tries + 1); setLost(false); setChoosing(false) }} />}
+      {choosing && <Chooser brand={home.id} onClose={() => setChoosing(false)} onChoose={(picture) => { set({ picture, shift: 50 }); setTries(tries + 1); setLost(false); setChoosing(false) }} />}
       {large && <Sheet title={t('Preview')} wide={1100} onClose={() => setLarge(false)}><Picture className="design-large" design={design} photo={photo} label={t('Preview of the picture')} /></Sheet>}
       {saved && item && <Saved item={item} next={missing()} query={query} onAnother={another} onClose={close} />}
     </>
@@ -285,7 +302,8 @@ const filesOf = (query: URLSearchParams) => (query.get('made') ?? '').split(',')
 /** Bring the picture to the post it was made for, or to a new one. */
 const use = (item: Media, query: URLSearchParams) => {
   const made = filesOf(query)
-  go(`compose/${query.get('post') ?? ''}?${new URLSearchParams({ media: (made.includes(item.id) ? made : [...made, item.id]).join(), pick: query.get('pick') ?? '' })}`)
+  const files = (made.includes(item.id) ? made : [...made, item.id]).join()
+  go(query.has('post') ? `compose/${query.get('post')}?media=${files}&pick=${query.get('pick') ?? ''}` : `compose?media=${files}&brand=${item.brand_id}`)
 }
 
 function Saved({ item, next, query, onAnother, onClose }: { item: Media; next?: Format; query: URLSearchParams; onAnother: (format: Format) => void; onClose: () => void }) {
@@ -358,14 +376,11 @@ function Texts({ design, long, tz, onChange }: { design: Design; long: Part[]; t
   )
 }
 
-function Chooser({ onChoose, onClose }: { onChoose: (id: number) => void; onClose: () => void }) {
-  const store = useStore()
-  const pictures = store.media.filter((item) => item.kind === 'image')
+function Chooser({ brand, onChoose, onClose }: { brand: number; onChoose: (id: number) => void; onClose: () => void }) {
   return (
     <Sheet title={t('Choose a picture')} wide={860} onClose={onClose}>
-      <Dropzone />
-      {pictures.length > 0 && <div className="tiles">{pictures.map((item) => <Tile key={item.id} item={item} onClick={() => onChoose(item.id)} />)}</div>}
-      <OlderFiles />
+      <Dropzone brand={brand} />
+      <Choices brand={brand} kind="image" onChoose={onChoose} />
     </Sheet>
   )
 }

@@ -1,0 +1,20 @@
+{
+  "URLBlocklist": [
+    "file://*",
+    "view-source:*",
+    "filesystem:*",
+    "devtools://*",
+    "chrome://*",
+    "chrome-extension://*",
+    "ftp://*",
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+    "0.0.0.0"
+  ],
+  "AllowFileSelectionDialogs": false,
+  "DownloadRestrictions": 3,
+  "ExtensionInstallBlocklist": [
+    "*"
+  ]
+}

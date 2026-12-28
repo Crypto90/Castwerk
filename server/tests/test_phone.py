@@ -124,6 +124,10 @@ SHARE = "com.example.app:id/share"
 def play(phone, make_job, samples, monkeypatch):
     """Run the recipe with a given screen. Returns the job; ``screen.clicked`` holds what was pressed."""
 
+    if not phone.db.one("SELECT id FROM accounts WHERE id=1"):  # the one of the job
+        brand = phone.db.insert("brands", name="Mine", created_at="now")
+        phone.db.insert("accounts", brand_id=brand, platform="tiktok", label="T", created_at="now")
+
     async def run(screen: Screen, app: dict = APP, file: str = "tall.jpg", mode: str = "auto"):
         monkeypatch.setattr(phone, "_device", lambda: screen)
         job = make_job("tiktok", "story", files=[samples / file], phone=phone, mode=mode)
@@ -181,8 +185,10 @@ async def test_forget_the_phone(phone, adb):
 @pytest.mark.parametrize(("answers", "words"), [
     ({"connect": "failed to connect to 192.168.1.20:5555"}, "cannot be reached"), ({"get-state": "unauthorized"}, "confirm the question"),
     ({"get-state": [1, "error: device offline"]}, "device offline"),
+    ({"get-state": [1, "error: device '192.168.1.20:5555' not found"]}, "device 'phone' not found"),
 ])
 async def test_a_phone_that_is_not_ready(phone, adb, answers, words):
+    """The address is not in what everybody in the project reads."""
     adb.answers.update(answers)
     adb.answer()
     state = await phone.state()

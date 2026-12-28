@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from ..media import MediaRule
 
@@ -249,6 +252,29 @@ class Job:
 
 Publish = Callable[[Job], Awaitable[Result]]
 Verify = Callable[[dict, dict], Awaitable[str]]  # (secrets, options) -> handle
+
+
+ANSWER_LIMIT = 8 * 1024 * 1024
+ANSWER_TIME = 60
+
+
+async def ask(client: httpx.AsyncClient, method: str, address: str, **more) -> httpx.Response:
+    """Like client.request, for a server that somebody has chosen: its answer may be endless, or tiny and huge once it is unpacked."""
+    async with client.stream(method, address, **more) as reply:
+        if len(reply.headers.get_list("content-encoding", split_commas=True)) > 1:  # packed twice, a few bytes become gigabytes in one step
+            raise httpx.DecodingError("the answer is too large")
+        parts, size = [], 0
+        try:
+            async with asyncio.timeout(ANSWER_TIME):
+                async for part in reply.aiter_bytes():
+                    parts.append(part)
+                    if (size := size + len(part)) > ANSWER_LIMIT:
+                        raise httpx.DecodingError("the answer is too large")
+        except TimeoutError:
+            raise httpx.ReadTimeout("the answer does not end") from None
+    done = ("content-encoding", "content-length", "transfer-encoding")
+    headers = [(name, value) for name, value in reply.headers.multi_items() if name not in done]
+    return httpx.Response(reply.status_code, headers=headers, content=b"".join(parts), request=reply.request)
 
 
 @dataclass(frozen=True)

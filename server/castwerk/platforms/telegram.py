@@ -11,7 +11,7 @@ import httpx
 
 from ..media import MB, MediaError, MediaRule, probe
 from ._page import length
-from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, left_out
+from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, ask, left_out
 from .discord import final_text
 
 API = "https://api.telegram.org"
@@ -136,7 +136,7 @@ async def _call(client: httpx.AsyncClient, token: str, method: str, payload: dic
     """
     body = {"data": payload, "files": files} if files else {"json": payload or {}}
     try:
-        reply = await client.post(f"{API}/bot{token}/{method}", **body)
+        reply = await ask(client, "POST", f"{API}/bot{token}/{method}", **body)
     except NOT_SENT:
         raise DriverError("Telegram cannot be reached") from None
     except httpx.HTTPError as error:

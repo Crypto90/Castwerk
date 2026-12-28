@@ -16,8 +16,8 @@ import httpx
 import pytest
 import uvicorn
 from playwright.async_api import async_playwright, expect
+from test_api import sign_in
 
-from castwerk import app as app_module
 from castwerk.app import COOKIE, create_app
 
 WEB = Path(__file__).parents[2] / "web"
@@ -33,8 +33,7 @@ async def client(config):
     config.web_dir.mkdir(exist_ok=True)
     app = create_app(config)
     async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://castwerk.local", headers=HEADER) as client:
-        app.state.db.set_setting("password", app_module.hash_password("correct horse battery"))
-        client.cookies.set(COOKIE, app_module.Sessions(app.state.db).create())
+        client.cookies.set(COOKIE, sign_in(app.state.db))
         client.app = app
         yield client
 
@@ -487,7 +486,6 @@ async def opened(config, interface, **options):
     """The real server with the real interface, somebody is signed in."""
     config.web_dir = interface
     app = create_app(config)
-    app.state.db.set_setting("password", app_module.hash_password("correct horse battery"))
     app.state.db.update("brands", 1, name="crypto90", color="#7C3AED")
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", timeout_graceful_shutdown=1))
     task = asyncio.create_task(server.serve())
@@ -496,7 +494,7 @@ async def opened(config, interface, **options):
     base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
     try:
         async with chromium(base_url=base, **{"locale": "en-GB", **options}) as context:
-            await context.add_cookies([{"name": COOKIE, "value": app_module.Sessions(app.state.db).create(), "url": base}])
+            await context.add_cookies([{"name": COOKIE, "value": sign_in(app.state.db), "url": base}])
             page = await context.new_page()
             page.errors = []
             page.on("pageerror", lambda error: page.errors.append(str(error)))
@@ -784,7 +782,7 @@ async def test_a_photo_and_what_happens_when_it_is_deleted(config, interface, sa
         for _ in range(2):  # it does not count as a change of the user
             await leave(page)
             await page.goto("/#/design/2")
-            await expect(page.get_by_text("The picture in the background was deleted.")).to_be_visible()
+            await expect(page.get_by_text("The picture in the background is not there any more.")).to_be_visible()
             await expect(page.get_by_label("Text", exact=True)).to_have_value("Hallo")
             await expect(page.get_by_text("you have not saved yet")).to_have_count(0)
             await expect(page.get_by_role("button", name="Start over")).to_have_count(0)

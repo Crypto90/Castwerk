@@ -17,10 +17,13 @@ type Check = One & {
   checked_at: string | null
   /** Why it is not part of “Check everything” */
   alone: string
+  /** Only the owner starts what takes a phone */
+  may_start: boolean
   /** Not even a good result says that the post type itself works */
   sign_in_only: boolean
 }
-type State = { running: boolean; current: One | null; left: number; waits: string; last_run: string | null; next_run: string | null; checks: Check[] }
+/** Of the projects that this person manages. `silent` are those that send no message about a problem. */
+type State = { running: boolean; current: One | null; left: number; waits: string; last_run: string | null; next_run: string | null; silent: number[]; checks: Check[] }
 
 /** The word, the color and the sign of a result. */
 const LOOKS: Record<Result | 'alone' | 'signed_in', [Text, string, string]> = {
@@ -42,7 +45,13 @@ const Sign = ({ check }: { check: Check }) => (
 const isProblem = (check: Check) => check.status === 'failed' || check.status === 'skipped'
 const same = (one: One | null, other: One | null) => !!one && !!other && one.account_id === other.account_id && one.post_type === other.post_type
 
+/** For managers. An editor has nothing to do with it. */
 export function Checkup() {
+  const { accounts, may } = useStore()
+  return accounts.some((account) => may(account.brand_id, 'manager')) ? <Panel /> : null
+}
+
+function Panel() {
   const store = useStore()
   const [state, setState] = useState<State | null>(null)
   const [all, setAll] = useState(false)
@@ -74,6 +83,7 @@ export function Checkup() {
     .map((account) => ({ account, checks: checks.filter((check) => check.account_id === account.id && (all || isProblem(check))) }))
     .filter((group) => group.checks.length > 0)
   const opened = checks.find((check) => same(check, open))
+  const several = store.brands.length > 1
 
   return (
     <section className="panel stack checkup">
@@ -84,7 +94,7 @@ export function Checkup() {
         </div>
         {state?.left
           ? <button className="btn" onClick={stop}>{t('Stop')}</button>
-          : <button className="btn" disabled={!state || state.running} onClick={() => start({})}><Icon name="refresh" size={17} />{t('Check everything')}</button>}
+          : checks.some((check) => !check.alone) && <button className="btn" disabled={state?.running} onClick={() => start({})}><Icon name="refresh" size={17} />{t('Check everything')}</button>}
       </div>
       <div role="status" className={state?.running ? 'note row wrap' : 'sr'}>
         {state?.current && <><span className="bulb on" /><b className="grow now">{t('Checking {account}: {type}', { account: label(state.current), type: typeOf(state.current)?.label ?? '' })}</b></>}
@@ -106,7 +116,10 @@ export function Checkup() {
             <li key={group.account.id}>
               <div className="row">
                 <Badge platform={store.platform(group.account.platform)} size={26} />
-                <b className="grow clip">{group.account.label}</b>
+                <div className="grow">
+                  <div className="clip"><b>{group.account.label}</b></div>
+                  {several && <div className="small muted clip">{store.brand(group.account.brand_id)?.name}</div>}
+                </div>
                 {all && group.checks.some((check) => !check.alone) && (
                   <button
                     className="btn quiet icon small" disabled={state?.running} aria-label={t('Check {name}', { name: group.account.label })} title={t('Check {name}', { name: group.account.label })}
@@ -126,7 +139,7 @@ export function Checkup() {
         </ul>
       )}
       {all && <Legend checks={checks} />}
-      <Weekly next={state?.next_run} />
+      {state && <Weekly next={state.next_run} silent={state.silent} />}
       {opened && (
         <CheckSheet
           check={opened} account={label(opened)} title={typeOf(opened)?.label ?? ''} onClose={() => setOpen(null)}
@@ -150,7 +163,7 @@ function CheckSheet({ check, account, title, onStart, onClose }: { check: Check;
   const busy = check.status === 'waiting' || check.status === 'running'
   const begin = () => { if (!check.alone || confirm(`${check.alone}\n\n${t('Start it now?')}`)) onStart() }
   return (
-    <Sheet title={title} lead={<Badge platform={store.platform(store.account(check.account_id)?.platform ?? '')} size={28} />} onClose={onClose} footer={
+    <Sheet title={title} lead={<Badge platform={store.platform(store.account(check.account_id)?.platform ?? '')} size={28} />} onClose={onClose} footer={check.may_start &&
       <button className="btn main-action" disabled={busy} onClick={begin}>{check.status && !busy ? t('Check it again') : t('Check now')}</button>
     }>
       <b>{account}</b>
@@ -170,10 +183,24 @@ function CheckSheet({ check, account, title, onStart, onClose }: { check: Check;
   )
 }
 
-function Weekly({ next }: { next?: string | null }) {
+function Weekly({ next, silent }: { next: string | null; silent: number[] }) {
   const store = useStore()
-  const { checkup, checkup_day: day, checkup_time: time, notify_url: address, notify_on: wanted } = store.settings
+  const { checkup, checkup_day: day, checkup_time: time } = store.settings
+  const several = store.brands.filter((brand) => store.may(brand.id, 'manager')).length > 1
+  const projects = silent.map((id) => store.brand(id)?.name).join(', ')
+  const about = <>
+    {next && `${t('Next time: {when}.', { when: showMoment(next, store.settings.timezone) })} `}
+    {!silent.length ? (several ? t('Every project gets its own message when there is a problem.') : t('You get a message when there is a problem.'))
+      : <a href={`#/settings/${silent[0]}`}>{several ? t('Nobody hears about problems in {projects} yet. Turn on messages in the settings', { projects }) : t('Turn on messages in the settings, so that you hear about problems')}</a>}
+  </>
   const save = (change: Partial<Settings>) => store.act(async () => { await put('/settings', change); await store.reload('settings') }, t('Saved'))
+  if (!store.me.owner) {
+    return (
+      <div className="weekly">
+        <p className="small muted">{checkup === 'weekly' ? <>{t('The owner lets the check-up run every week.')} {about}</> : t('The check-up runs when you start it. The owner can also let it run every week.')}</p>
+      </div>
+    )
+  }
   return (
     <div className="weekly">
       <div className="field">
@@ -197,7 +224,7 @@ function Weekly({ next }: { next?: string | null }) {
               />
             )}
           </Field>
-          <p className="small muted">{next && `${t('Next time: {when}.', { when: showMoment(next, store.settings.timezone) })} `}{address && wanted !== 'never' ? t('You get a message when there is a problem.') : <a href="#/settings">{t('Turn on messages in the settings, so that you hear about problems')}</a>}</p>
+          <p className="small muted">{about}</p>
         </>
       )}
     </div>

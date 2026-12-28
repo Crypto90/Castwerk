@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import re
 import secrets
 import shlex
@@ -27,11 +28,14 @@ FOLDER = "/sdcard/Pictures/Castwerk"
 ADDRESS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:\d{1,5})?$")
 
 
+LOG = logging.getLogger("castwerk")
+
+
 class PhoneError(Exception):
     """Nothing was published."""
 
     retry = True
-    hint = "Check that the phone is on, unlocked and in the same network, then connect it again under Settings."
+    hint = "Check that the phone is on, unlocked and in the same network. If that does not help, the owner has to connect it again under Settings."
 
 
 class Phone:
@@ -51,7 +55,16 @@ class Phone:
 
     @property
     def address(self) -> str:
-        return self.own_address() or self.db.setting("phone_address", "")
+        return self.own_address() or (self.db.setting("phone_address", "") if self._may_share() else "")
+
+    def _may_share(self) -> bool:
+        """The phone from the settings is the one of the owner. As soon as somebody else works in a project, the owner has to
+        allow it: whoever posts through a phone posts to the account that is signed in there."""
+        shared = (
+            "SELECT b.id FROM accounts a JOIN brands b ON b.id=a.brand_id WHERE a.id=?"
+            " AND (b.phone=1 OR NOT EXISTS (SELECT 1 FROM members m WHERE m.brand_id=b.id))"
+        )
+        return not self.account_id or self.db.one(shared, self.account_id) is not None
 
     def own_address(self) -> str:
         account = self.account_id and self.db.one("SELECT options FROM accounts WHERE id=?", self.account_id)
@@ -79,7 +92,8 @@ class Phone:
             await process.wait()
             raise PhoneError("the phone does not answer") from error
         if process.returncode:
-            message = (err or out).decode(errors="replace").strip().splitlines()
+            # Without the address: everybody in the project reads this, and it is one in the network of the owner.
+            message = (err or out).decode(errors="replace").strip().replace(serial or "\0", "phone").splitlines()
             raise PhoneError(f"adb: {message[-1][:200] if message else 'failed'}")
         return out
 
@@ -107,11 +121,16 @@ class Phone:
         return await self.state()
 
     async def connect(self) -> None:
+        if not self.address and self.db.setting("phone_address") and not self._may_share():
+            error = PhoneError("this project may not use the phone from the settings")
+            error.hint = "Since other people work in this project, the owner has to allow it in the settings of the project."
+            raise error
         if not self.address:
             raise PhoneError("no phone is connected yet")
         answer = (await self._adb("connect", self.address, timeout=20)).decode(errors="replace")
         if "connected to" not in answer:
-            raise PhoneError(f"the phone cannot be reached: {answer.strip()[:200]}")
+            LOG.info("adb connect: %s", answer.strip()[:200])
+            raise PhoneError("the phone cannot be reached")
         state = (await self._adb("get-state", timeout=20, serial=self.address)).decode().strip()
         if state != "device":
             raise PhoneError(f"the phone is {state}: confirm the question on its screen")

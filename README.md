@@ -8,10 +8,11 @@ in one container, posts to 16 platforms by itself, and costs nothing: no subscri
 ![The planner of Castwerk](docs/images/planner.png)
 
 * **Stories, reels, Shorts, wide videos, carousels, threads, polls, documents, Pins, link posts.** Images and videos, wherever a platform takes them.
-* **Calendar and queue.** Fixed times, posting slots per brand, repeats, drafts, drag and drop.
+* **Calendar and queue.** Fixed times, posting times per project, repeats, drafts, drag and drop.
 * **“I am live” by itself.** Prepare a post once, and it goes out whenever your stream starts, with its title, game and link.
-* **Pictures with text.** Make your weekly stream plan, “I am live” or an announcement as a story, in six looks and the colour of your brand.
-* **Several accounts of every platform,** grouped into brands. Each account has its own separate browser, so they never mix.
+* **Pictures with text.** Make your weekly stream plan, “I am live” or an announcement as a story, in six looks and the colour of your project.
+* **Several accounts of every platform,** grouped into projects. Each account has its own separate browser, so they never mix.
+* **For friends, family and teams.** Invite somebody with a link and choose which projects they see, and whether they manage the accounts or only write posts.
 * **One file fits everywhere.** Castwerk crops, adds borders, converts and shrinks per platform, also photos (HEIC) and HDR videos of an iPhone. It removes GPS position and phone model.
 * **You sign in yourself,** in a real browser window inside the web interface, with your second factor. Castwerk never sees your password.
 * **Never twice.** If it is unclear whether a post went out, Castwerk asks you and does not try again by itself.
@@ -51,7 +52,7 @@ with your own browser and your own account, at a human pace, and does not disgui
 platform can ask you to confirm your identity, limit the account or close it. X threatens permanent suspension.
 [docs/PLATFORMS.md](docs/PLATFORMS.md) lists the risk and the limits of each platform. Start with an account you could lose.
 
-This is version 0.1. The website drivers were built from public sources and tested against copies of the pages, **not yet
+This is version 0.2. The website drivers were built from public sources and tested against copies of the pages, **not yet
 against live accounts**. Press **Rehearse** once for each post type: it does everything except the last click. For a
 website you also find a picture of the page under **Show log**. Sites also change their pages, and then a driver needs an update. Castwerk stops and tells you, with a picture.
 
@@ -62,7 +63,7 @@ You need Docker or Podman, about 4 GB of free memory and 6 GB of disk space.
 ### Docker
 
 ```bash
-git clone https://github.com/Crypto90/multi_story_post.git castwerk
+git clone https://github.com/Crypto90/Castwerk.git castwerk
 ```
 
 ```bash
@@ -94,13 +95,13 @@ systemctl --user daemon-reload && systemctl --user start castwerk
 3. Save it as a draft, open it in the planner and press **Rehearse**. For websites, **Show log** has a picture of the filled-in page.
 4. If it looks right: **Post now**, a time, or **Add to the queue**.
 
-**Settings** has the time zone, posting slots per brand, notifications (Discord, ntfy or any address that takes a message) and a pause button for everything.
+**Settings** has the time zone, a pause button for everything, and for every project its posting times and notifications (Discord, ntfy or any address that takes a message).
 
 ### Pictures with text
 
 Stories take no text, so the text has to be on the picture. **Media, Make a picture** has templates for a stream plan, “live now”, an announcement
 and a photo with a caption, as story, portrait, square or wide picture. The text gets smaller by itself when it is long, stays away from the buttons
-of the apps, and the colours follow the one of your brand.
+of the apps, and the colours follow the one of your project.
 
 Next week's plan takes a minute: open last week's picture under **Media**, press **Change the picture**, then **Next week**, and change the games.
 
@@ -132,15 +133,42 @@ With both, a start in OBS counts once Twitch shows it too, so a test in OBS stay
 * Nothing goes out for a stream that is over: a short test, a computer that was off, or an account whose limit is reached ends with a note and not with a late post.
 * **Send now** in the planner sends the waiting posts by hand.
 
+### Projects, and other people
+
+A project has its own accounts, posts, posting times, files, stream and notifications: one for your channel, one for the club, one for a friend.
+Under **Settings, People**, invite somebody and choose for every project what they may do. They get a link and choose a password of their own.
+
+![Inviting somebody](docs/images/people.png)
+
+| | writes and plans posts | connects accounts, opens their windows, finishes posts, changes the settings of the project (posting times, messages, stream, API keys) | everything else |
+|---|---|---|---|
+| **Editor** of a project | yes | no | no |
+| **Manager** of a project | yes | yes | no |
+| **Owner** | yes, everywhere | yes, everywhere | yes: people, projects, phones, backups, pause |
+
+Nobody sees anything of a project they are not in. Every post shows who wrote it. When you remove somebody, their open pages and the API keys they made stop working at once,
+and messages no longer go to an address they have entered.
+What you should know before you invite somebody:
+
+* The link has to open on their device, so first make Castwerk reachable (see below). For people outside your home, a private network such as Tailscale is the best way.
+* A window of an account is the account itself. A manager can do there whatever you could, so only make somebody a manager whom you would give the password of that account.
+* These windows run on your computer and in your network. Castwerk keeps them away from its own files, but a manager can open other pages in your home network, such as the one of your router.
+  Only make somebody a manager whom you would also give the password of your Wi-Fi.
+* Whoever runs the computer can reach every account on it, whatever the settings say. Separate companies should each run a Castwerk of their own.
+
+Coming from version 0.1, you are the owner and your brands are projects now. They go on sharing your connection to Twitch until one of them connects another channel.
+If you have several, pictures and videos that no post uses belong to none of them, and only owners see them.
+
 ### Stories through a phone
 
 Twitch and TikTok offer stories only in their apps. Castwerk can use an Android phone in your Wi-Fi or BlueStacks:
 turn on wireless debugging (phone) or Android Debug Bridge (BlueStacks), then enter the address under **Settings, Android phone**.
 For BlueStacks on the same computer it is `host.docker.internal:5555`. An account can have a phone of its own.
+Only the owner can connect a phone and look at it. A project in which other people work may post through the phone from the settings once the owner allows it there.
 
 ## Open it from other devices
 
-By default only the computer that runs Castwerk can open it. Whoever can sign in there can use all your accounts, so think before you open it up,
+By default only the computer that runs Castwerk can open it. Whoever signs in as the owner can use all accounts, so think before you open it up,
 and choose the password first: until then, anybody who can open the page can choose it.
 
 * **Best: a private network such as Tailscale or WireGuard.** Install it on both devices. With `tailscale serve 8420` you also get HTTPS, then set `CASTWERK_HTTPS=1` in a file named `.env`.
@@ -157,21 +185,23 @@ Never forward the port in your router.
 git pull && docker compose up -d --build
 ```
 
-**Settings, Backup** makes one file with everything: accounts with their sign-ins, posts, settings, pictures and videos. Without the pictures and
-videos it is small. The file is always encrypted with the password of the web interface, because whoever can open it can use all your accounts.
+**Settings, Backup** makes one file with everything: projects, accounts with their sign-ins, posts, settings, people, pictures and videos. Without the
+pictures and videos it is small. Only an owner can make one. The file is always encrypted with the password of the owner who makes it, because whoever can open it can use all your accounts.
 
-* A file keeps its password. If you change yours later, older files still need the old one, and without it nobody can open them.
+* A file keeps its password. If you change yours later, older files still need the old one, and without it nobody can open them. The password of another owner does not open it either.
 * Castwerk needs a quiet moment for it: no post is being published and no browser window is open.
 * API keys, the script for OBS, screenshots and the pairing with an Android phone are not in the file. After restoring, the old keys and the old script do not work any more, so make new ones.
+* The people are in it with their passwords and projects. Links of invitations that nobody has used yet are not, so make new ones after restoring.
 
 **To restore,** choose **I have a backup** on the first page of a new installation, or **Settings, Backup, Choose a backup** in one that you use already.
-Castwerk checks the whole file before it changes anything, and until then you can stop at any time. Then it restarts, and you sign in with the password of the backup.
+Castwerk checks the whole file before it changes anything, and until then you can stop at any time. Then it restarts, and you sign in with the password of the backup. If there are several people in it, everybody signs in with the name and password they had when it was made.
+Backups made with version 0.1 work too.
 
 * **Switch off the old installation for good.** If two of them run with the same accounts, every planned post goes out twice.
 * After restoring, Castwerk is paused. Posts whose time has passed are marked as missed, because they may be online already. Look through the planner, then end the pause.
 * It was the wrong backup? **Settings, Backup, Bring back the kept state** brings back what was there before, and keeps the other one in its place. Castwerk keeps it until the next restore or until you delete it there, in the folder `before-restore` of the volume `castwerk-data`.
 
-If you set `CASTWERK_PASSWORD` in the container, that password still counts after restoring.
+If you set `CASTWERK_PASSWORD` in the container, that password still counts after restoring, for the first owner in the backup. Everybody else signs in with their own.
 
 In an emergency, you can open a backup by hand. This makes a folder `opened` with everything in it, which can also be used as a data directory: Run it in a folder that belongs
 to your normal user: the program in the container works as user 1000 and has to be allowed to write there.
@@ -180,7 +210,8 @@ to your normal user: the program in the container works as user 1000 and has to 
 docker compose run --rm --entrypoint /opt/venv/bin/python -v "$PWD":/backup castwerk -m castwerk.backup open /backup/castwerk-2027-01-04.castwerk /backup/opened
 ```
 
-Forgot the password? Set `CASTWERK_PASSWORD` in the container, for example in `compose.yaml` under `environment`. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device and deletes all API keys.
+Forgot your password? An owner can make a new link for you under **Settings, People**. If you are the only owner, set `CASTWERK_PASSWORD` in the container, for example in `compose.yaml` under `environment`.
+It becomes the password of the first owner and stays theirs, also when somebody else is the first owner later: then change it to give it to that one. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device of this owner and deletes their API keys.
 
 ## For developers
 

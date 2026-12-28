@@ -27,6 +27,10 @@ RUN apt-get update \
 
 COPY --from=browser /ms-playwright/chromium-*/ /opt/chromium/
 RUN ln -s "$(find /opt/chromium -maxdepth 2 -name chrome -type f)" /usr/local/bin/castwerk-chromium
+# A manager of one project sits in front of a browser that runs next to the files of all projects. These rules keep it away from
+# them. Another build of Chromium may look for its rules in another folder, then this line fails instead of leaving everything open.
+RUN grep -aq /etc/opt/chrome_for_testing/policies /usr/local/bin/castwerk-chromium
+COPY deploy/chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/castwerk.json
 
 COPY server/requirements.txt /app/server/
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r /app/server/requirements.txt

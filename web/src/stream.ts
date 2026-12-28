@@ -3,14 +3,16 @@ import { get } from './api'
 import { useStore } from './store'
 import type { LiveState } from './types'
 
-/** What Castwerk knows about the stream, kept up to date. */
-export function useLive(): [LiveState | undefined, (live: LiveState) => void, () => void] {
+/** What Castwerk knows about the stream of a project, kept up to date. Without a number, of the first project of this person. */
+export function useLive(brand = 0): [LiveState | undefined, (live: LiveState) => void, () => void] {
   const { onEvent } = useStore()
-  const [live, setLive] = useState<LiveState>()
-  const load = useCallback(() => void get<LiveState>('/live').then(setLive, () => {}), [])
+  // By project, so that a late answer never shows the stream of the one that was chosen before.
+  const [known, setKnown] = useState<Record<number, LiveState>>({})
+  const setLive = useCallback((live: LiveState) => setKnown((old) => ({ ...old, [brand]: live })), [brand])
+  const load = useCallback(() => void get<LiveState>(`/live${brand ? `?brand=${brand}` : ''}`).then(setLive, () => {}), [brand, setLive])
   useEffect(load, [load])
   useEffect(() => onEvent((event) => { if (event.kind === 'live' || event.kind === 'posts') load() }), [onEvent, load])
-  return [live, setLive, load]
+  return [known[brand], setLive, load]
 }
 
 /** The text as the public would read it, with an example for what only the stream will tell. */

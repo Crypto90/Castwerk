@@ -1,4 +1,4 @@
-"""Keys for scripts. A key can write and follow posts, but it can never touch accounts, settings or the password."""
+"""Keys for scripts. A key can write and follow posts of one project, but it can never touch accounts, settings or people."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from datetime import timedelta
 
 from . import clock
 from .db import Database
+from .people import MANAGER, Person
 
 PREFIX = "cwk_"
 
@@ -47,29 +48,34 @@ class ApiKeys:
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def revoke_all(self) -> None:
-        self.db.run("DELETE FROM api_keys")
-
-    def create(self, name: str, scope: str = "") -> tuple[int, str]:
+    def create(self, name: str, brand_id: int, user_id: int | None, scope: str = "") -> tuple[int, str]:
         """The key itself is returned once and never stored."""
         token = PREFIX + secrets.token_urlsafe(32)
-        key_id = self.db.insert("api_keys", name=name, token_hash=self._hash(token), ending=token[-4:], scope=scope, created_at=clock.iso(clock.now()))
+        key_id = self.db.insert(
+            "api_keys", name=name, brand_id=brand_id, user_id=user_id, token_hash=self._hash(token), ending=token[-4:], scope=scope,
+            created_at=clock.iso(clock.now()),
+        )
         return key_id, token
 
-    def all(self) -> list[dict]:
-        return self.db.all("SELECT id, name, ending, scope, created_at, used_at FROM api_keys ORDER BY id")
+    def all(self, where: str, args: list[int]) -> list[dict]:
+        return self.db.all(
+            "SELECT k.id, k.name, k.ending, k.scope, k.brand_id, k.created_at, k.used_at, u.name AS made_by FROM api_keys k"
+            f" LEFT JOIN users u ON u.id=k.user_id WHERE {where} ORDER BY k.id", *args,
+        )
 
-    def scope(self, token: str) -> str | None:
-        """What a key may do: '' for everything that scripts can do, or 'live'. None: it does not exist."""
+    def person(self, token: str) -> Person | None:
+        """Who a script with this key is. One from before there were projects can reach all of them."""
         if not token.startswith(PREFIX):
             return None
-        row = self.db.one("SELECT id, used_at, scope FROM api_keys WHERE token_hash=?", self._hash(token))
+        # Whoever has made it still has to be an owner or a manager of the project. One from before there were people belongs to the owner.
+        row = self.db.one(
+            "SELECT k.* FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.token_hash=? AND (u.owner=1 OR EXISTS"
+            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=k.brand_id AND m.role='manager'))", self._hash(token),
+        )
         if row is None:
             return None
         now = clock.now()
         if not row["used_at"] or row["used_at"] < clock.iso(now - timedelta(minutes=1)):  # not a write for every single request
             self.db.update("api_keys", row["id"], used_at=clock.iso(now))
-        return row["scope"]
-
-    def revoke(self, key_id: int) -> None:
-        self.db.run("DELETE FROM api_keys WHERE id=?", key_id)
+        everything = row["brand_id"] is None
+        return Person(row["user_id"], row["name"], everything, {} if everything else {row["brand_id"]: MANAGER}, key_id=row["id"], scope=row["scope"])

@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { post as send, put } from '../api'
-import { Dropzone, OlderFiles, pages, Tile } from '../Dropzone'
+import { Choices, Dropzone, GoneTile, pages, Tile, useFiles } from '../Dropzone'
 import { fileAddress } from '../installation'
 import { t, type Text } from '../language'
 import { holdsLink, withScheme } from '../link'
+import { ProjectSelect, useFinisher, useUsualProject } from '../members'
 import { go } from '../route'
 import { useStore } from '../store'
 import { example, useLive } from '../stream'
 import { addDays, clockTime, dayKey, deviceZone, sameClock, showMoment, toUtc, zoneName } from '../time'
 import type { Account, Brand, Check, LiveState, Media, Options, Post, PostType } from '../types'
 import { answersOf, Badge, Empty, Field, Icon, OptionFields, Segmented, Sheet, Switch } from '../ui'
-import { cancel, collect, useWaiting, type Upload } from '../uploads'
+import { cancel, collect, redirect, useWaiting, type Upload } from '../uploads'
 
 type Pick = { account_id: number; post_type: string; options: Options }
 type When = 'schedule' | 'queue' | 'now' | 'live'
@@ -29,32 +30,43 @@ const olderAs = (id: number) => `${keepAs(id)}-older`
 export const forget = (id: number) => [keepAs(id), olderAs(id)].forEach((key) => sessionStorage.removeItem(key))
 const kept = (key: string) => JSON.parse(sessionStorage.getItem(key) ?? 'null') as Draft | null
 const keyOf = (pick: Pick) => `${pick.account_id}:${pick.post_type}`
+const begun = ({ title, text, link, media, picks }: Draft) => !!(title || text || link || media.length || picks.length)
 const REPEATS: [string, Text][] = [['', 'Once'], ['daily', 'Every day'], ['weekdays', 'Monday to Friday'], ['weekly', 'Every week'], ['biweekly', 'Every two weeks'], ['monthly', 'Every month']]
 
+/** Somebody else can delete a post, or move it to a project of others, at any moment. It stays open as long as it holds something that was not saved. */
 export function Composer({ id, query }: { id: number; query: URLSearchParams }) {
+  const { posts } = useStore()
+  if (id && !posts.some((post) => post.id === id) && !kept(keepAs(id)) && !kept(olderAs(id))) {
+    return <Empty title={t('This post no longer exists')}><p>{t('It was deleted, or moved to a project that you are not in.')}</p><a className="btn" href="#/plan">{t('Back to the planner')}</a></Empty>
+  }
+  return <Writer id={id} query={query} />
+}
+
+function Writer({ id, query }: { id: number; query: URLSearchParams }) {
   const store = useStore()
   const tz = store.settings.timezone
   const existing = store.posts.find((post) => post.id === id)
+  const usual = useUsualProject()
 
   const keep = keepAs(id)
   const [start] = useState(() => {
-    const unsaved = kept(keep)
+    const [unsaved, before] = [kept(keep), kept(olderAs(id))]
     if (existing) {
       const stored = fromPost(existing, tz, store.brand(existing.brand_id))
       const same = unsaved?.base === stored.base
-      return { stored, unsaved: same ? unsaved : null, older: same ? kept(olderAs(id)) : unsaved ?? kept(olderAs(id)) }
+      return { stored, unsaved: same ? unsaved : null, older: same ? before : unsaved ?? before }
     }
     const fresh: Draft = {
-      brand_id: Number(localStorage.getItem('brand')) || store.brands[0]?.id || 0, title: '', text: '', link: '', media: [], alts: {}, picks: [],
+      brand_id: usual.id, title: '', text: '', link: '', media: [], alts: {}, picks: [],
       when: 'schedule', ...soon(tz), repeat: '', until: '', streams: 'always', key: randomKey(), base: '',
     }
-    return { stored: null, unsaved: { ...fresh, ...unsaved }, older: null }
+    return { stored: null, unsaved: { ...fresh, ...(unsaved ?? before) }, older: unsaved && before }
   })
   const { unsaved } = start
   const [stored, setStored] = useState(start.stored)
   const [draft, setDraft] = useState<Draft>(() => {
     if (stored) return unsaved ?? stored
-    return { ...unsaved!, ...fromQuery(query, unsaved!, store.accounts) }
+    return { ...unsaved!, ...fromQuery(query, unsaved!, store) }
   })
   const [offer, setOffer] = useState(!!stored && !!unsaved)
   const [older, setOlder] = useState(start.older)
@@ -65,18 +77,28 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
   const waiting = useWaiting(keep)
   const box = useRef<HTMLTextAreaElement>(null)
   const touched = useRef(false) // before somebody has clicked into the text, things are added at its end
-  const [live] = useLive()
+  const home = store.brand(draft.brand_id)
+  const brand = home ?? usual
+  const [live] = useLive(brand.id)
+  const hasFiles = useFiles(0).length > 0
   const details = useRef<HTMLElement>(null)
   const set = (change: Partial<Draft>) => setDraft((old) => ({ ...old, ...change }))
 
-  const changed = !!stored && !!existing && existing.updated_at !== draft.base
-  const brand = store.brand(draft.brand_id) ?? store.brands[0]
-  const accounts = store.accounts.filter((account) => account.brand_id === brand?.id || draft.picks.some((pick) => pick.account_id === account.id))
+  const changed = !!existing && existing.updated_at !== draft.base
+  const accounts = store.accounts.filter((account) => account.brand_id === brand.id || draft.picks.some((pick) => pick.account_id === account.id))
   const picks = draft.picks.filter((pick) => store.account(pick.account_id))
   const active = picks.find((pick) => keyOf(pick) === tab) ?? picks[0]
   const link = withScheme(draft.link)
+  const gone = [...draft.media, ...picks.flatMap((pick) => ownMedia(pick) ?? [])].filter(store.gone).join()
+  /** “I press the button” protects an account, so only a manager can turn it off for a post. */
+  const guarded = ({ account_id, post_type }: Pick) => {
+    const account = store.account(account_id)
+    const type = store.platform(account?.platform ?? '')?.types.find((item) => item.key === post_type)
+    return !store.may(account?.brand_id, 'manager') && (account?.options.mode || type?.default_mode) === 'assist'
+  }
+  const allowed = (pick: Pick): Pick => (pick.options.mode === 'auto' && guarded(pick) ? { ...pick, options: { ...pick.options, mode: undefined } } : pick)
   const targets = useMemo(
-    () => picks.map((pick) => ({
+    () => picks.map(allowed).map((pick) => ({
       ...pick,
       options: { ...pick.options, ...(pick.options.link ? { link: withScheme(String(pick.options.link)) } : {}), ...(pick.options.answers ? { answers: answersOf(pick.options).filter((answer) => answer.trim()) } : {}), ...described({ ...draft.alts, ...ownAlt(pick) }) },
     })),
@@ -86,15 +108,14 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
   const asked = query.toString()
   useEffect(() => {
     if (!asked) return
-    setDraft((old) => ({ ...old, ...fromQuery(new URLSearchParams(asked), old, store.accounts) }))
-    setOlder((old) => old && { ...old, ...fromQuery(new URLSearchParams(asked), old, store.accounts) }) // a new picture belongs into both versions
+    setDraft((old) => ({ ...old, ...fromQuery(new URLSearchParams(asked), old, store) }))
+    setOlder((old) => old && { ...old, ...fromQuery(new URLSearchParams(asked), old, store) }) // a new picture belongs into both versions
     history.replaceState(null, '', id ? `#/compose/${id}` : '#/compose') // used once, or coming back here would undo what was changed since
   }, [asked, id])
   useEffect(() => {
-    if (id && !stored) return
-    if (stored && JSON.stringify(draft) === JSON.stringify(stored)) sessionStorage.removeItem(keep)
+    if (existing && JSON.stringify(draft) === JSON.stringify(stored)) sessionStorage.removeItem(keep)
     else sessionStorage.setItem(keep, JSON.stringify(draft))
-  }, [draft, id, keep, stored])
+  }, [draft, !existing, keep, stored])
   useEffect(() => {
     if (older) sessionStorage.setItem(olderAs(id), JSON.stringify(older))
     else sessionStorage.removeItem(olderAs(id))
@@ -103,30 +124,52 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
     setDraft((old) => files.reduce(attach, old))
     setOlder((old) => old && files.reduce(attach, old)) // they belong to those changes as well
   }), [keep])
+  useEffect(() => { if (!home && !begun(draft)) set({ brand_id: usual.id }) }, [home, draft, usual.id])
+  useEffect(() => { if (home) redirect(keep, home.id) }, [keep, home?.id])
 
   const { want } = store
   useEffect(() => want([...draft.media, ...draft.picks.flatMap((pick) => ownMedia(pick) ?? [])]), [want, draft.media, draft.picks])
 
-  // Check while typing, but only once the typing pauses, and ignore answers that arrive late.
+  // Check while typing, but only once the typing pauses, and ignore answers that arrive late. The server may not know the files that are gone.
   useEffect(() => {
     if (!targets.length) return setChecks([])
+    const there = (files: number[]) => files.filter((file) => !store.gone(file))
+    const known = targets.map((target) => ({ ...target, options: { ...target.options, ...(ownMedia(target) ? { media: there(ownMedia(target)!) } : {}) } }))
     let current = true
     const timer = setTimeout(() => {
-      send<Check[]>('/check', { title: draft.title, text: draft.text, link, media: draft.media, targets, action: draft.when })
+      send<Check[]>('/check', { title: draft.title, text: draft.text, link, media: there(draft.media), targets: known, action: draft.when })
         .then((found) => current && setChecks(found), () => {})
     }, 300)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [targets, draft.title, draft.text, link, draft.media, draft.when, store.media])
+  }, [targets, draft.title, draft.text, link, draft.media, draft.when, store.media, gone])
 
-  if (id && !existing) return <Empty title={t('This post no longer exists')}><a className="btn" href="#/plan">{t('Back to the planner')}</a></Empty>
-  if (!store.accounts.length) return <Empty title={t('Add an account first')}><p>{t('A post needs at least one place to go.')}</p><a className="btn main-action" href="#/accounts">{t('Add an account')}</a></Empty>
+  /** The texts and files come along, but the accounts belong to the project. */
+  const moveTo = (brand_id: number) => {
+    draft.picks.forEach((pick) => cancel(keep, keyOf(pick)))
+    set({ brand_id, picks: [] })
+    setLibrary(false) // it may have been open when the project was taken away
+  }
+  if (!home && begun(draft)) {
+    return (
+      <Empty title={t('This post has lost its project')}>
+        <p>{t('It was deleted, or you are not in it any more. What you have written is still here.')}</p>
+        {(draft.text || draft.title) && <p className="pre">{draft.text || draft.title}</p>}
+        <div className="row wrap" style={{ justifyContent: 'center' }}>{store.brands.map((brand) => <button key={brand.id} type="button" className="btn" onClick={() => moveTo(brand.id)}>{t('Go on in {brand}', { brand: brand.name })}</button>)}</div>
+      </Empty>
+    )
+  }
+  if (!store.accounts.length && !begun(draft)) return <NoAccounts title={t('Add an account first')}>{t('A post needs at least one place to go.')}</NoAccounts>
 
-  const checkOf = (pick: Pick) => checks.find((check) => check.account_id === pick.account_id && check.post_type === pick.post_type)
+  const checkOf = (pick: Pick): Check | undefined => {
+    const found = checks.find((check) => check.account_id === pick.account_id && check.post_type === pick.post_type)
+    if (!(ownMedia(pick) ?? draft.media).some(store.gone)) return found
+    return { ...pick, errors: [t('a file of this post is not there any more, take it out'), ...(found?.errors ?? [])], notes: found?.notes ?? [] }
+  }
   const errors = picks.flatMap((pick) => (checkOf(pick)?.errors ?? []).map((error) => ({ pick, text: `${store.account(pick.account_id)?.label}: ${error}` })))
-  const typeOf = (pick: Pick) => store.platform(store.account(pick.account_id)!.platform)?.types.find((type) => type.key === pick.post_type)
+  const typeOf = (pick: Pick) => store.platform(store.account(pick.account_id)?.platform ?? '')?.types.find((type) => type.key === pick.post_type)
   const wantsTitle = picks.some((pick) => typeOf(pick)?.options.some((option) => option.key === 'title'))
 
   const toggle = (account: Account, type: PostType) => {
@@ -140,12 +183,12 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
   }
   /** All polls of a post have the same answers, so they are typed once. */
   const change = (pick: Pick, options: Options) => set({
-    picks: picks.map((other) => (keyOf(other) === keyOf(pick) ? { ...other, options }
+    picks: draft.picks.map((other) => (keyOf(other) === keyOf(pick) ? { ...other, options }
       : options.answers !== pick.options.answers && isPoll(typeOf(pick)) && isPoll(typeOf(other)) ? { ...other, options: { ...other.options, answers: options.answers } } : other)),
   })
   const applyToSame = (pick: Pick) => {
     const platform = store.account(pick.account_id)!.platform
-    set({ picks: picks.map((other) => (other.post_type === pick.post_type && store.account(other.account_id)!.platform === platform ? { ...other, options: { ...pick.options } } : other)) })
+    set({ picks: draft.picks.map((other) => (other.post_type === pick.post_type && store.account(other.account_id)?.platform === platform ? allowed({ ...other, options: { ...pick.options } }) : other)) })
     store.say(t('Copied to the other accounts'))
   }
   const insert = (text: string) => {
@@ -168,19 +211,19 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
       const until = timed && draft.repeat ? draft.until : ''
       if (until && !(until >= firstDay && until.length === firstDay.length)) throw new Error(t('“Until” has to be after the day of the post'))
       const body = {
-        brand_id: brand!.id, title: draft.title, text: draft.text, link, media: draft.media, targets, action, timezone: tz,
+        brand_id: brand.id, title: draft.title, text: draft.text, link, media: draft.media, targets, action, timezone: tz,
         scheduled_at: action === 'schedule' || (action === 'draft' && draft.when === 'schedule') ? toUtc(draft.day, draft.time, tz).toISOString() : null,
         on_live: draft.when === 'live' ? draft.streams : '', repeat: timed ? draft.repeat : '', repeat_until: until ? toUtc(until, '23:59', tz).toISOString() : null,
       }
       // The second half changes with the post. The same post sent again has the same key, a changed one counts as another post.
       const key = `${draft.key}-${fingerprint(JSON.stringify(body))}`
-      saved = id ? await put<Post>(`/posts/${id}`, { ...body, base: draft.base }) : await send<Post>('/posts', body, { 'Idempotency-Key': key })
+      saved = existing ? await put<Post>(`/posts/${id}`, { ...body, base: draft.base }) : await send<Post>('/posts', body, { 'Idempotency-Key': key })
     })
     if (!ok || !saved) return setBusy(false)
     forget(id)
-    localStorage.setItem('brand', String(brand!.id))
+    localStorage.setItem('brand', String(brand.id))
     await store.reload('posts').catch(() => {}) // the live connection brings it later
-    store.say(action === 'draft' ? t('Draft saved') : action === 'now' ? (store.state.pause ? t('Saved. It goes out when you end the pause') : t('On its way')) : action === 'live' ? t('Saved. It goes out when your stream starts') : t('Planned for {moment}', { moment: showMoment(saved.scheduled_at!, tz) }))
+    store.say(action === 'draft' ? t('Draft saved') : action === 'now' ? (store.state.pause ? t('Saved. It goes out when the pause ends') : t('On its way')) : action === 'live' ? t('Saved. It goes out when your stream starts') : t('Planned for {moment}', { moment: showMoment(saved.scheduled_at!, tz) }))
     go(action === 'draft' || action === 'now' ? `post/${saved.id}` : 'plan')
   }
   // A description that is changed here counts for all accounts. Those that a script gave to one account stay otherwise.
@@ -200,6 +243,8 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
     set({ title: '', text: '', link: '', media: [], alts: {}, picks: [], repeat: '', until: '', key: randomKey() })
   }
 
+  const manages = store.may(brand.id, 'manager')
+  const held = picks.filter((pick) => allowed(pick) !== pick).map((pick) => store.account(pick.account_id)!.label)
   const activeAccount = active && store.account(active.account_id)
   const activePlatform = activeAccount && store.platform(activeAccount.platform)
   const activeType = active && typeOf(active)
@@ -208,22 +253,19 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
   return (
     <>
       <div className="top">
-        <h1>{id ? t('Edit post') : t('New post')}</h1>
-        {!id && (draft.text || draft.media.length > 0 || picks.length > 0) && <button className="btn quiet" disabled={busy} onClick={reset}>{t('Clear')}</button>}
-        {store.brands.length > 1 && (
-          <select className="input" style={{ width: 'auto' }} aria-label={t('Brand')} value={brand?.id} disabled={busy} onChange={(e) => { picks.forEach((pick) => cancel(keep, keyOf(pick))); set({ brand_id: Number(e.target.value), picks: [] }) }}>
-            {store.brands.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        )}
+        <h1>{existing ? t('Edit post') : t('New post')}</h1>
+        {!id && begun(draft) && <button className="btn quiet" disabled={busy} onClick={reset}>{t('Clear')}</button>}
+        <ProjectSelect value={brand.id} disabled={busy} onChange={moveTo} />
       </div>
 
-      {stored && older ? (
+      {id > 0 && !existing && !busy && <p className="note warn" role="status">{t('This post was deleted, or moved to a project that you are not in. What you have written is still here, and saving it makes a new post.')}</p>}
+      {older ? (
         <div className="note row wrap" role="status">
           <span className="grow" style={{ minWidth: 220 }}>{t('This post was changed somewhere else in the meantime. You see the saved version, without your unsaved changes.')}</span>
-          <button type="button" className="btn small" onClick={() => { setDraft({ ...older, base: stored.base }); setOlder(null); setOffer(false) }}>{t('Use my changes instead')}</button>
+          <button type="button" className="btn small" onClick={() => { setDraft({ ...older, base: draft.base }); setOlder(null); setOffer(false) }}>{t('Use my changes instead')}</button>
           <button type="button" className="btn small quiet" onClick={() => setOlder(null)}>{t('Forget them')}</button>
         </div>
-      ) : stored && offer && (
+      ) : stored && existing && offer && (
         <div className="note row wrap" role="status">
           <span className="grow" style={{ minWidth: 220 }}>{t('These are the changes you have not saved yet.')}</span>
           <button type="button" className="btn small" onClick={() => { setDraft(stored); setOffer(false) }}>{t('Back to the saved post')}</button>
@@ -236,18 +278,20 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
           <button type="button" className="btn small" onClick={() => set({ base: existing!.updated_at })}>{t('Keep mine')}</button>
         </div>
       )}
+      {existing?.targets.some((target) => !store.account(target.account_id)) ? <p className="note warn">{t('This post also goes to an account of a project that you are not in. If you save it here, it does not go there any more.')}</p>
+        : picks.length < draft.picks.length && <p className="note warn" role="status">{t('An account that you chose was removed, or moved to a project that you are not in. The post does not go there.')}</p>}
       <div className="compose" inert={busy}>
         <div className="stack" style={{ gap: 18 }}>
           <section className="panel stack" aria-label={t('Content')}>
             <Field label={t('Text')}>
               {(field) => <textarea id={field} ref={box} className="input big" onFocus={() => { touched.current = true }} value={draft.text} onChange={(e) => set({ text: e.target.value })} placeholder={t('What do you want to say?')} />}
             </Field>
-            {(brand?.snippets.length ?? 0) > 0 && (
-              <div className="row wrap"><span className="label">{t('Insert')}</span>{brand!.snippets.map((snippet) => <button key={snippet.id} type="button" className="btn small" title={snippet.text} onClick={() => insert(snippet.text)}>{snippet.name}</button>)}</div>
+            {brand.snippets.length > 0 && (
+              <div className="row wrap"><span className="label">{t('Insert')}</span>{brand.snippets.map((snippet) => <button key={snippet.id} type="button" className="btn small" title={snippet.text} onClick={() => insert(snippet.text)}>{snippet.name}</button>)}</div>
             )}
-            {draft.media.length > 0 && <MediaRow ids={draft.media} types={picks.filter((pick) => !ownMedia(pick)).map(typeOf)} alts={draft.alts} onIds={(media) => set({ media })} onAlt={describeAll} />}
-            <Dropzone post={keep} brand={brand?.id}>
-              {store.media.length > 0 && <button type="button" className="btn small" onClick={() => setLibrary(true)}>{t('From the library')}</button>}
+            {draft.media.length > 0 && <MediaRow brand={brand.id} ids={draft.media} types={picks.filter((pick) => !ownMedia(pick)).map(typeOf)} alts={draft.alts} onIds={(media) => set({ media })} onAlt={describeAll} />}
+            <Dropzone post={keep} brand={brand.id}>
+              {hasFiles && <button type="button" className="btn small" onClick={() => setLibrary(true)}>{t('From the library')}</button>}
             </Dropzone>
             <div className={wantsTitle ? 'side-by-side' : ''}>
               {wantsTitle && <Field label={t('Title')} help={t('For platforms that need one')}>{(field) => <input id={field} className="input" value={draft.title} maxLength={300} onChange={(e) => set({ title: e.target.value })} />}</Field>}
@@ -266,7 +310,9 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
                       <Badge platform={platform} size={30} />
                       <div style={{ minWidth: 0 }}>
                         <div className="clip" style={{ fontWeight: 600 }}>{account.label}</div>
-                        {account.status !== 'connected' && platform?.method !== 'phone' ? <a className="small" href="#/accounts">{t('Not signed in')}</a> : <div className="small muted clip">{platform?.name}</div>}
+                        {account.status !== 'connected' && platform?.method !== 'phone'
+                          ? (store.may(account.brand_id, 'manager') ? <a className="small" href="#/accounts">{t('Not signed in')}</a> : <div className="small muted">{t('Not signed in')}</div>)
+                          : <div className="small muted clip">{platform?.name}</div>}
                       </div>
                     </div>
                     <div className="kinds">
@@ -278,7 +324,7 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
                   </li>
                 )
               })}
-              {!accounts.length && <li className="muted">{t('This brand has no accounts yet.')} <a href="#/accounts">{t('Add one')}</a></li>}
+              {!accounts.length && <li className="muted">{t('This project has no accounts yet.')} {manages ? <a href="#/accounts">{t('Add one')}</a> : t('A manager of this project can add some.')}</li>}
             </ul>
           </section>
 
@@ -301,7 +347,7 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
                 {fixed && <button type="button" className="btn small" style={{ justifySelf: 'start' }} onClick={() => change(active, { ...active.options, media: fixed })}>{fixed.length === 1 ? t('Only use {name} here', { name: store.file(fixed[0])?.name ?? '' }) : t('Only use the {count} files that fit here', { count: fixed.length })}</button>}
                 {activeCheck?.notes.map((note) => <p key={note} className="note">{sentence(note)}</p>)}
                 {activeType.note && <p className="small muted">{activeType.note}</p>}
-                <Tailor key={keyOf(active)} post={keep} pick={active} type={activeType} draft={draft} onChange={(options) => change(active, options)} onAlt={describeAll} platformName={activePlatform!.name} accountMode={activeAccount.options.mode as string} />
+                <Tailor key={keyOf(active)} post={keep} pick={active} type={activeType} draft={draft} onChange={(options) => change(active, options)} onAlt={describeAll} platformName={activePlatform!.name} accountMode={activeAccount.options.mode as string} guarded={guarded(active)} brand={brand.id} />
                 {picks.some((other) => other !== active && other.post_type === active.post_type && store.account(other.account_id)!.platform === activeAccount.platform) && (
                   <button type="button" className="btn small" style={{ justifySelf: 'start' }} onClick={() => applyToSame(active)}>{t('Use these details for all {platform} accounts', { platform: activePlatform!.name })}</button>
                 )}
@@ -319,7 +365,7 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
                 <Field label={t('Time')}>{(field) => <input id={field} className="input" type="time" value={draft.time} onChange={(e) => e.target.value && set({ time: e.target.value })} />}</Field>
               </div>
             )}
-            {draft.when === 'queue' && !brand?.slots.length && <p className="note warn">{t('{brand} has no posting times yet.', { brand: brand?.name ?? '' })} <a href="#/settings">{t('Add some')}</a></p>}
+            {draft.when === 'queue' && !brand.slots.length && <p className="note warn">{t('{brand} has no posting times yet.', { brand: brand.name })} {manages ? <a href={`#/settings/${brand.id}`}>{t('Add some')}</a> : t('A manager of this project can add some.')}</p>}
             {draft.when === 'live' && <WhenLive live={live} streams={draft.streams} onStreams={(streams) => set({ streams })} onInsert={insert} />}
             {timed && (
               <div className={draft.repeat ? 'side-by-side' : ''}>
@@ -335,6 +381,7 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
                 {errors.length > 3 && <li>{t('and {count} more', { count: errors.length - 3 })}</li>}
               </ul>
             )}
+            {held.length > 0 && <p className="note warn">{t('A manager has set this post to go out by itself on {accounts}. If you save it, it waits there for a manager.', { accounts: [...new Set(held)].join(', ') })}</p>}
             <div className="stack tight">
               <button className="btn main-action" disabled={busy || waiting || !picks.length || errors.length > 0} onClick={() => save(draft.when)}>
                 {waiting ? t('Waiting for the upload …') : draft.when === 'now' ? t('Post now') : draft.when === 'queue' ? t('Add to the queue') : draft.when === 'live' ? t('Wait for my stream') : t('Schedule')}
@@ -345,19 +392,28 @@ export function Composer({ id, query }: { id: number; query: URLSearchParams }) 
           {active && activeType ? <Preview pick={active} type={activeType} draft={{ ...draft, link }} live={draft.when === 'live' ? live : undefined} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
         </aside>
       </div>
-      {library && <LibrarySheet chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}
+      {library && <LibrarySheet brand={brand.id} chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}
     </>
   )
+}
+
+/** Nothing can be posted yet. Only a manager can do something about it. */
+export function NoAccounts({ title, children }: { title: string; children: string }) {
+  const store = useStore()
+  if (!store.brands.some((brand) => store.may(brand.id, 'manager'))) return <Empty title={t('No accounts yet')}><p>{t('A manager connects the accounts of your project. After that you can write posts for them here.')}</p></Empty>
+  return <Empty title={title}><p>{children}</p><a className="btn main-action" href="#/accounts">{t('Add an account')}</a></Empty>
 }
 
 const HOLES: [string, Text][] = [['{title}', 'Title of the stream'], ['{game}', 'Game'], ['{link}', 'Link to the channel']]
 
 /** Nothing tells Castwerk when the stream starts, so these posts would wait for ever. */
 export function NotConnected({ live }: { live?: LiveState }) {
+  const { may } = useStore()
   if (!live || live.twitch.connected || live.heard) return null
+  if (!may(live.brand_id, 'manager')) return <p className="note warn">{t('Castwerk does not know yet when you are live.')} {t('A manager of this project can connect Twitch or OBS.')}</p>
   return (
     <p className="note warn">
-      {live.scripts ? t('The script for OBS has not reported anything yet. Is it chosen in OBS?') : t('Castwerk does not know yet when you are live.')} <a href="#/settings">{live.scripts ? t('Look at the settings') : t('Connect Twitch or OBS')}</a>
+      {live.scripts ? t('The script for OBS has not reported anything yet. Is it chosen in OBS?') : t('Castwerk does not know yet when you are live.')} <a href={`#/settings/${live.brand_id}`}>{live.scripts ? t('Look at the settings') : t('Connect Twitch or OBS')}</a>
     </p>
   )
 }
@@ -385,11 +441,12 @@ function WhenLive({ live, streams, onStreams, onInsert }: { live?: LiveState; st
 
 /** In which time zone the times are, more clearly when this device has another one. */
 function Zone({ tz, at }: { tz: string; at?: Date }) {
+  const { me } = useStore()
   const here = deviceZone()
   if (!here || [new Date(), at ?? new Date()].every((moment) => sameClock(moment, here, tz))) return <p className="small muted">{t('Times are in {zone}.', { zone: zoneName(tz) })}</p>
   return (
     <p className="note warn">
-      {t('Times are in {zone}, but this device is set to {here}.', { zone: zoneName(tz), here: zoneName(here) })}{at && ` ${t('That is {moment} on this device.', { moment: showMoment(at.toISOString(), here) })}`} <a href="#/settings">{t('Change the time zone')}</a>
+      {t('Times are in {zone}, but this device is set to {here}.', { zone: zoneName(tz), here: zoneName(here) })}{at && ` ${t('That is {moment} on this device.', { moment: showMoment(at.toISOString(), here) })}`}{me.owner && <> <a href="#/settings">{t('Change the time zone')}</a></>}
     </p>
   )
 }
@@ -440,17 +497,19 @@ const isPoll = (type?: PostType) => !!type?.options.some((option) => option.kind
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-function fromQuery(query: URLSearchParams, old: Draft, accounts: Account[]): Partial<Draft> {
+function fromQuery(query: URLSearchParams, old: Draft, store: ReturnType<typeof useStore>): Partial<Draft> {
   const day = query.get('day')
   const time = query.get('time')
-  const brand = Number(query.get('brand'))
+  const brand = store.brand(Number(query.get('brand')))?.id
   const media = (query.get('media') ?? '').split(',').map(Number).filter(Boolean)
-  const pick = old.picks.some((other) => keyOf(other) === query.get('pick') && accounts.some((account) => account.id === other.account_id)) && query.get('pick') // the files are only for this account
+  const pick = old.picks.some((other) => keyOf(other) === query.get('pick') && store.account(other.account_id)) && query.get('pick') // the files are only for this account
+  // One more file does not move it to another project. And when its own one is gone, somebody has to decide that first.
+  const stays = begun(old) && (media.length > 0 || !store.brand(old.brand_id))
   const plus = (files: number[] = []) => [...new Set([...files, ...media])]
   return {
     ...(day && /^\d{4}-\d\d-\d\d$/.test(day) ? { day, when: 'schedule' as const } : {}),
     ...(time && /^\d\d:\d\d$/.test(time) ? { time } : {}),
-    ...(brand && brand !== old.brand_id ? { brand_id: brand, picks: [] } : {}),
+    ...(brand && brand !== old.brand_id && !stays ? { brand_id: brand, picks: [] } : {}),
     ...(media.length && !pick ? { media: plus(old.media) } : {}),
     ...(media.length && pick ? { picks: old.picks.map((other) => (keyOf(other) === pick ? { ...other, options: { ...other.options, media: plus(ownMedia(other)) } } : other)) } : {}),
   }
@@ -468,12 +527,12 @@ function fromPost(post: Post, tz: string, brand?: Brand): Draft {
       return { account_id, post_type, options: Object.keys(own).length ? { ...options, alt: own } : options }
     }),
     when: post.on_live ? 'live' : !at && brand?.slots.length ? 'queue' : 'schedule', streams: post.on_live || 'always', ...(past ? soon(tz) : { day: dayKey(at, tz), time: clockTime(at, tz) }),
-    repeat: post.repeat, until: post.repeat_until ? dayKey(post.repeat_until, tz) : '', key: '', base: post.updated_at,
+    repeat: post.repeat, until: post.repeat_until ? dayKey(post.repeat_until, tz) : '', key: String(post.id), base: post.updated_at,
   }
 }
 
-/** `types` are the places these files go to. */
-function MediaRow({ ids, types, alts, onIds, onAlt }: { ids: number[]; types: (PostType | undefined)[]; alts: Record<string, string>; onIds: (ids: number[]) => void; onAlt: (alts: Record<string, string>) => void }) {
+/** `types` are the places these files go to, `brand` is the project of the post. */
+function MediaRow({ brand, ids, types, alts, onIds, onAlt }: { brand: number; ids: number[]; types: (PostType | undefined)[]; alts: Record<string, string>; onIds: (ids: number[]) => void; onAlt: (alts: Record<string, string>) => void }) {
   const store = useStore()
   const [describe, setDescribe] = useState<Media | null>(null)
   const move = (index: number, step: number) => {
@@ -486,10 +545,12 @@ function MediaRow({ ids, types, alts, onIds, onAlt }: { ids: number[]; types: (P
       <div className="tiles">
         {ids.map((id, index) => {
           const item = store.file(id)
-          if (!item) return null
+          if (!item && !store.gone(id)) return null
+          const remove = <button type="button" className="round corner" aria-label={item ? t('Remove {name}', { name: item.name }) : t('Remove this file')} onClick={() => onIds(ids.filter((_, i) => i !== index))}><Icon name="close" /></button>
+          if (!item) return <GoneTile key={`${id}-${index}`}>{remove}</GoneTile>
           return (
             <div key={`${id}-${index}`} className="stack tight">
-              <Tile item={item}><button type="button" className="round corner" aria-label={t('Remove {name}', { name: item.name })} onClick={() => onIds(ids.filter((_, i) => i !== index))}><Icon name="close" /></button></Tile>
+              <Tile item={item}>{remove}</Tile>
               <div className="row" style={{ gap: 2 }}>
                 {ids.length > 1 && <button type="button" className="btn quiet icon small" disabled={!index} aria-label={t('Move left')} onClick={() => move(index, -1)}><Icon name="left" size={15} /></button>}
                 {item.kind !== 'document' && <button type="button" className="btn quiet small grow" style={{ padding: 0 }} title={alts[id] || (item.kind === 'image' ? t('Description for people who cannot see the picture') : t('Description for people who cannot see the video'))} onClick={() => setDescribe(item)}>{alts[id] ? t('Alt ✓') : t('Alt text')}</button>}
@@ -499,6 +560,10 @@ function MediaRow({ ids, types, alts, onIds, onAlt }: { ids: number[]; types: (P
           )
         })}
       </div>
+      {store.state.names && store.brands.filter((other) => other.id !== brand).map((other) => {
+        const files = ids.flatMap((id) => store.file(id) ?? []).filter((item) => item.brand_id === other.id).map((item) => item.name)
+        return files.length > 0 && <p key={other.id} className="small muted">{t('Everybody in the project {brand} can see these files too: {files}', { brand: other.name, files: files.join(', ') })}</p>
+      })}
       {describe && (
         <Sheet title={describe.kind === 'image' ? t('Describe the picture') : t('Describe the video')} onClose={() => setDescribe(null)} footer={<button className="btn main-action" onClick={() => setDescribe(null)}>{t('Done')}</button>}>
           <Field label={t('Alt text')} help={t('Read aloud by screen readers. Used where the platform supports it.')}>
@@ -516,22 +581,18 @@ function MediaRow({ ids, types, alts, onIds, onAlt }: { ids: number[]; types: (P
 /** Whether people get to see the description of this file. A picture that is shown as a video loses it. */
 const describable = ({ rule, alt_text }: PostType, { kind }: Media) => rule.max_count > 0 && rule.kinds.includes(kind) && (alt_text === 'all' || alt_text === kind)
 
-function LibrarySheet({ chosen, onChange, onClose }: { chosen: number[]; onChange: (ids: number[]) => void; onClose: () => void }) {
-  const store = useStore()
+function LibrarySheet({ brand, chosen, onChange, onClose }: { brand: number; chosen: number[]; onChange: (ids: number[]) => void; onClose: () => void }) {
   return (
     <Sheet title={t('Choose from the library')} wide={860} onClose={onClose} footer={<button className="btn main-action" onClick={onClose}>{t('Done')}</button>}>
-      <div className="tiles">
-        {store.media.map((item) => <Tile key={item.id} item={item} pressed={chosen.includes(item.id)} onClick={() => onChange(chosen.includes(item.id) ? chosen.filter((id) => id !== item.id) : [...chosen, item.id])} />)}
-      </div>
-      <OlderFiles />
+      <Choices brand={brand} chosen={chosen} onChoose={(id) => onChange(chosen.includes(id) ? chosen.filter((other) => other !== id) : [...chosen, id])} />
     </Sheet>
   )
 }
 
-/** Everything that can differ from the shared content for one account. */
-function Tailor({ post, pick, type, draft, onChange, onAlt, platformName, accountMode }: { post: string; pick: Pick; type: PostType; draft: Draft; onChange: (options: Options) => void; onAlt: (alts: Record<string, string>) => void; platformName: string; accountMode?: string }) {
-  const store = useStore()
+/** Everything that can differ from the shared content for one account. `guarded`: this person cannot choose “automatic”. */
+function Tailor({ post, brand, pick, type, draft, onChange, onAlt, platformName, accountMode, guarded }: { post: string; brand: number; pick: Pick; type: PostType; draft: Draft; onChange: (options: Options) => void; onAlt: (alts: Record<string, string>) => void; platformName: string; accountMode?: string; guarded: boolean }) {
   const [library, setLibrary] = useState(false)
+  const hasFiles = useFiles(0).length > 0
   const { options } = pick
   const without = (key: string) => {
     const { [key]: _gone, ...rest } = options
@@ -541,7 +602,11 @@ function Tailor({ post, pick, type, draft, onChange, onAlt, platformName, accoun
   const files = ownMedia(pick)
   const text = ownText ? (options.text as string) : draft.text
   const shaped = type.rule.max_count > 0 && (type.rule.min_aspect > 0 || type.rule.max_aspect > 0 || type.rule.alike)
-  const mode = (options.mode as string) || accountMode || type.default_mode
+  const usual = accountMode || type.default_mode
+  const mode = guarded ? 'assist' : (options.mode as string) || usual
+  const somebody = useFinisher()(pick, brand)
+  const sent = mode !== 'assist' ? t('Castwerk does everything by itself.')
+    : somebody || t('When it is time, Castwerk tells you. One click fills everything in, and you press the button.')
   const fields = type.options.map((option) => (option.key === 'title' ? { ...option, help: option.help || t('Empty: the title above'), required: option.required && !draft.title } : option))
   return (
     <>
@@ -552,12 +617,12 @@ function Tailor({ post, pick, type, draft, onChange, onAlt, platformName, accoun
           {(field) => <textarea id={field} className="input" value={text} onChange={(e) => onChange({ ...options, text: e.target.value })} />}
         </Field>
       )}
-      {type.rule.max_count > 0 && <Switch label={t('Different images or videos here')} checked={!!files} onChange={(on) => { cancel(post, keyOf(pick)); onChange(on ? { ...options, media: draft.media } : without('media')); if (on && store.media.length) setLibrary(true) }} />}
+      {type.rule.max_count > 0 && <Switch label={t('Different images or videos here')} checked={!!files} onChange={(on) => { cancel(post, keyOf(pick)); onChange(on ? { ...options, media: draft.media } : without('media')); if (on && hasFiles) setLibrary(true) }} />}
       {files && (
         <>
-          {files.length > 0 ? <MediaRow ids={files} types={[type]} alts={draft.alts} onIds={(media) => onChange({ ...options, media })} onAlt={onAlt} /> : <p className="note">{t('No files here: this post goes out without images and videos.')}</p>}
-          <Dropzone post={post} pick={keyOf(pick)} brand={store.account(pick.account_id)?.brand_id}>
-            {store.media.length > 0 && <button type="button" className="btn small" onClick={() => setLibrary(true)}>{t('From the library')}</button>}
+          {files.length > 0 ? <MediaRow brand={brand} ids={files} types={[type]} alts={draft.alts} onIds={(media) => onChange({ ...options, media })} onAlt={onAlt} /> : <p className="note">{t('No files here: this post goes out without images and videos.')}</p>}
+          <Dropzone post={post} pick={keyOf(pick)} brand={brand}>
+            {hasFiles && <button type="button" className="btn small" onClick={() => setLibrary(true)}>{t('From the library')}</button>}
           </Dropzone>
         </>
       )}
@@ -572,16 +637,20 @@ function Tailor({ post, pick, type, draft, onChange, onAlt, platformName, accoun
           )}
         </Field>
       )}
-      <Field label={t('How it is sent')} help={mode === 'assist' ? t('When it is time, Castwerk tells you. One click fills everything in, and you press the button.') : t('Castwerk does everything by itself.')}>
-        {(field) => (
-          <select id={field} className="input" value={(options.mode as string) || ''} onChange={(e) => onChange(e.target.value ? { ...options, mode: e.target.value } : without('mode'))}>
-            <option value="">{(accountMode || type.default_mode) === 'assist' ? t('As set for the account (you press the button)') : t('As set for the account (automatic)')}</option>
-            <option value="auto">{t('Automatic')}</option>
-            <option value="assist">{t('I press the button')}</option>
-          </select>
-        )}
-      </Field>
-      {library && <LibrarySheet chosen={files ?? draft.media} onClose={() => setLibrary(false)} onChange={(media) => onChange({ ...options, media })} />}
+      {guarded ? (
+        <div className="field"><span className="label">{t('How it is sent')}</span><span className="small">{sent}</span></div>
+      ) : (
+        <Field label={t('How it is sent')} help={sent}>
+          {(field) => (
+            <select id={field} className="input" value={(options.mode as string) || ''} onChange={(e) => onChange(e.target.value ? { ...options, mode: e.target.value } : without('mode'))}>
+              <option value="">{usual !== 'assist' ? t('As set for the account (automatic)') : somebody ? t('As set for the account (not automatic)') : t('As set for the account (you press the button)')}</option>
+              <option value="auto">{t('Automatic')}</option>
+              <option value="assist">{somebody ? t('Not automatic') : t('I press the button')}</option>
+            </select>
+          )}
+        </Field>
+      )}
+      {library && <LibrarySheet brand={brand} chosen={files ?? draft.media} onClose={() => setLibrary(false)} onChange={(media) => onChange({ ...options, media })} />}
     </>
   )
 }

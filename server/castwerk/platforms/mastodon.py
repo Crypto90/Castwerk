@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..media import MediaRule
-from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, left_out, text_limit
+from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, ask, left_out, text_limit
 from .bluesky import LANGUAGES, bare, graphemes
 from .x import split_thread
 
@@ -143,7 +143,7 @@ def _checked(reply: httpx.Response) -> dict:
 
 async def _ask(client: httpx.AsyncClient, method: str, path: str, **more) -> httpx.Response:
     try:
-        return await client.request(method, path, **more)
+        return await ask(client, method, path, **more)
     except (httpx.HTTPError, httpx.InvalidURL) as error:
         raise DriverError(f"{client.base_url.host} cannot be reached ({type(error).__name__})") from error
 
@@ -194,7 +194,7 @@ async def _create(client: httpx.AsyncClient, status: dict, real: bool) -> dict:
         if again:
             await asyncio.sleep(PAUSE)
         try:
-            reply = await client.post("/api/v1/statuses", json=status, headers={"Idempotency-Key": key})
+            reply = await ask(client, "POST", "/api/v1/statuses", json=status, headers={"Idempotency-Key": key})
             if reply.is_success or reply.status_code < 500 and not again:
                 return _checked(reply)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:

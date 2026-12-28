@@ -16,6 +16,7 @@ from castwerk.db import Database
 from castwerk.events import Bus
 from castwerk.live import Watcher
 from castwerk.media import MIMES, MediaRule, Pipeline, probe
+from castwerk.phone import Phone, PhoneError
 from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import (
     Driver,
@@ -659,7 +660,7 @@ async def test_only_as_many_browsers_as_allowed(station, monkeypatch):
 
 @pytest.mark.parametrize("change", ["delete", "edit", "cancel", "move", "account"])
 async def test_changed_between_the_decision_and_the_start(station, change):
-    """SQLite gives the number of a deleted row to the next one, so an edited post can take the place of the old one."""
+    """An edited post gets new targets, so the publisher finds nothing under the number it wanted to start."""
     account = station.account()
     target = station.post(account)
     station.publisher.tick()
@@ -673,11 +674,12 @@ async def test_changed_between_the_decision_and_the_start(station, change):
     else:
         station.db.run("DELETE FROM targets")
         if change == "edit":
-            assert station.db.insert("targets", post_id=1, account_id=account, post_type="post", status="queued", due_at=later) == target
+            edited = station.db.insert("targets", post_id=1, account_id=account, post_type="post", status="queued", due_at=later)
+            assert edited != target
     await station.idle()
     assert not station.calls and not station.publisher._busy_accounts
     if change == "edit":
-        assert station.target(target)["status"] == "queued" and station.target(target)["attempts"] == 0
+        assert station.target(edited)["status"] == "queued" and station.target(edited)["attempts"] == 0
 
 
 # ---------------------------------------------------------------- one bad post does not stop the others
@@ -768,7 +770,7 @@ def test_an_older_database_is_updated(config, monkeypatch):
     old.close()
     monkeypatch.undo()
     new = Database(config.db_path)
-    assert new.setting("password") == "kept" and new.all("SELECT resume FROM targets") == []
+    assert new.one("SELECT password FROM users")["password"] == "kept" and new.all("SELECT resume FROM targets") == []
     new.run("PRAGMA user_version=99")
     new.close()
     with pytest.raises(RuntimeError, match="newer"):
@@ -794,8 +796,8 @@ def mailbox(monkeypatch):
 
 @pytest.mark.parametrize(("wanted", "expected"), [("problems", ["failed"]), ("all", ["done", "failed"]), ("never", [])])
 async def test_who_gets_a_message(station, mailbox, wanted, expected):
-    station.db.set_setting("notify_url", "https://ntfy.example/topic")
-    station.db.set_setting("notify_on", wanted)
+    station.db.of(1).set_setting("notify_url", "https://ntfy.example/topic")
+    station.db.of(1).set_setting("notify_on", wanted)
     station.post(station.account(), title="Good news")
     await station.tick()
     station.behave = fail(Rejected("too long"))
@@ -810,7 +812,7 @@ async def test_who_gets_a_message(station, mailbox, wanted, expected):
 
 @pytest.mark.parametrize("text", ["", " \n ", "\u2028"])
 async def test_a_post_without_words_can_be_announced(station, mailbox, text):
-    station.db.set_setting("notify_url", "https://discord.com/api/webhooks/1/x")
+    station.db.of(1).set_setting("notify_url", "https://discord.com/api/webhooks/1/x")
     target = station.post(station.account(options={"mode": "assist"}), text=text)
     await station.tick()
     await station.publisher.stop()
@@ -1080,7 +1082,7 @@ async def on_air(station, *accounts, on_live="always") -> tuple[Watcher, int]:
     """A post that waits for the stream, and a watcher that hears of it."""
     target = station.post(*accounts, status="draft")
     station.db.update("posts", station.target(target)["post_id"], status="live", on_live=on_live, scheduled_at=None)
-    return Watcher(station.db, Bus(), station.vault, station.publisher), target
+    return Watcher(station.db, Bus(), station.vault, station.publisher, 1), target
 
 
 async def start(station, watcher) -> None:
@@ -1199,3 +1201,49 @@ async def test_what_is_filled_in_gives_way_to_the_next(station, monkeypatch, on_
     assert shots == {first: "", second: "" if on_a_phone else "x.jpg", third: "x.jpg"}
     assert "let Castwerk fill it in" in station.target(first)["hint"] and station.target(again)["status"] == "waiting"
 
+
+def test_the_address_of_the_phone_stays_with_its_owner(station):
+    """Everybody in the project reads what went wrong."""
+    account = station.account()
+    station.db.set_setting("phone_address", "192.168.1.20:5555")
+    station.publisher.phone = Phone(station.config, station.db)
+    for error in (PhoneError("ConnectError: device 192.168.1.20:5555 not online"), KeyError("192.168.1.20:5555")):
+        message, _ = station.publisher.explain("x", station.db.one("SELECT * FROM accounts WHERE id=?", account), error)
+        assert "192.168" not in message and "phone" in message
+
+
+async def test_a_slow_server_only_holds_up_its_own_project(station):
+    """Somebody has chosen it for their accounts, and it may take its time on purpose."""
+    second = station.db.insert("brands", name="Second", created_at="now")
+    release = asyncio.Event()
+
+    async def behave(job):
+        if job.text != "of somebody else":
+            await release.wait()
+        return Result("https://fake.example/1")
+
+    station.behave = behave
+    slow = [station.post(station.account(), text="slow") for _ in range(5)]
+    account = station.account()
+    station.db.update("accounts", account, brand_id=second)
+    other = station.post(account, text="of somebody else")
+    station.db.run("UPDATE posts SET brand_id=? WHERE text='of somebody else'", second)
+    station.publisher.tick()
+    async with asyncio.timeout(5):
+        while station.target(other)["status"] != "done":
+            await asyncio.sleep(0.01)
+    assert sum(station.target(target)["status"] == "running" for target in slow) == 5 and station.publisher._place(1, "token").waiting == 1
+    release.set()
+    await station.idle()
+    assert all(station.target(target)["status"] == "done" for target in slow)
+
+
+async def test_a_message_says_for_which_project(station, mailbox):
+    """All of them may go to the same address."""
+    station.db.of(1).set_setting("notify_url", "https://ntfy.example/x")
+    station.publisher.tell(1, "alone")
+    station.db.insert("brands", name="Second", created_at="now")
+    station.publisher.tell(1, "one of two")
+    await asyncio.gather(*station.publisher._notices)
+    name = station.db.one("SELECT name FROM brands WHERE id=1")["name"]
+    assert [request.content.decode() for request in mailbox] == ["alone", f"{name}: one of two"]

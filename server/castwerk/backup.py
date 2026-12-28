@@ -1,7 +1,7 @@
 """Backup and restore of the whole installation as one encrypted file.
 
 Whoever opens the file can use all accounts, because the browser profiles hold signed-in sessions. So there is no backup without
-a password, and it is always the one of the web interface.
+a password, and it is always the one of the owner who makes it.
 
 The file starts with a head: magic, version, the scrypt numbers, the salt and a check of the password. Pieces of 1 MB follow, each
 sealed with AES-GCM. The nonce counts them and marks the last one, so a piece that was changed, moved or cut off is noticed.
@@ -49,10 +49,10 @@ from starlette.requests import ClientDisconnect
 
 from . import __version__, clock, live
 from .config import Config
-from .db import SCHEMA, Database
+from .db import PEOPLE, SCHEMA, Database
 from .keys import bearer
+from .people import NOBODY, People, current
 from .publisher import SETTINGS
-from .vault import check_password
 
 LOG = logging.getLogger("castwerk")
 PIECE = 1024 * 1024
@@ -144,7 +144,7 @@ class Opened:
             raise _damaged()
         key, expected = _keys(password, (log_n, r, p), salt)
         if not hmac.compare_digest(check, expected):
-            raise BackupError("This password does not open the backup. Use the one Castwerk had when the backup was made.", 403)
+            raise BackupError("This password does not open the backup. Use the one it was made with. It may be an older one.", 403)
         self._box = AESGCM(key)
 
     def _collect(self, size: int) -> None:
@@ -227,10 +227,22 @@ def _gigabytes(size: int) -> str:
 
 def _about(before: Path) -> dict:
     """What is in the state that is kept, so that nobody has to guess whether it is the one they need."""
-    counts = {"accounts": 0, "posts": 0}
+    counts, owners = {"accounts": 0, "posts": 0}, []
     with suppress(sqlite3.Error), closing(sqlite3.connect(f"file:{before / 'castwerk.db'}?mode=ro", uri=True)) as kept:
         counts = {table: kept.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in counts}
-    return {"size": _size(path for path in before.rglob("*") if path.is_file()), **counts}
+        # Who can sign in there. Before version 0.2 there were no people, only a password.
+        owners = [name for (name,) in kept.execute("SELECT name FROM users WHERE owner=1 AND password<>'' ORDER BY id")]
+    return {"size": _size(path for path in before.rglob("*") if path.is_file()), **counts, "owners": owners}
+
+
+def _first_owner(database: Path) -> str:
+    """Whose password CASTWERK_PASSWORD is. Empty when only one person can sign in, because then nobody is asked for a name."""
+    with suppress(sqlite3.Error), closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as con:  # before version 0.2 there were no people
+        count, name = con.execute(
+            "SELECT (SELECT COUNT(*) FROM users WHERE password<>''), (SELECT name FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1)"
+        ).fetchone()
+        return name if count > 1 else ""
+    return ""
 
 
 def _need_space(folder: Path, size: int) -> None:
@@ -243,9 +255,10 @@ def _copy_database(source: Path, target: Path) -> None:
     with closing(sqlite3.connect(source, timeout=30)) as live, closing(sqlite3.connect(target, isolation_level=None)) as copy:
         live.backup(copy)
         copy.execute("PRAGMA journal_mode=DELETE")
-        # Whoever restores signs in again and makes new keys for scripts. The screenshots stay behind.
+        # Whoever restores signs in again, makes new keys for scripts and invites again. The screenshots stay behind.
         copy.executescript(
-            "DELETE FROM sessions; DELETE FROM api_keys; UPDATE targets SET shot=''; UPDATE log SET shot=''; UPDATE checks SET shot=''; VACUUM;"
+            "DELETE FROM sessions; DELETE FROM api_keys; UPDATE users SET invite_hash='', invite_expires='';"
+            "UPDATE targets SET shot=''; UPDATE log SET shot=''; UPDATE checks SET shot=''; VACUUM;"
         )
 
 
@@ -267,7 +280,7 @@ def _copy_state(config: Config, db: Database, folder: Path) -> None:
 Entry = tuple[str, int, Path | bytes]
 
 
-def _entries(config: Config, folder: Path, media: bool) -> list[Entry]:
+def _entries(config: Config, folder: Path, media: bool, made_by: str) -> list[Entry]:
     """Everything that goes into the backup, in this order."""
     with closing(sqlite3.connect(folder / "castwerk.db")) as con:
         names = [name for (name,) in con.execute("SELECT file FROM media ORDER BY id")] if media else []
@@ -283,7 +296,7 @@ def _entries(config: Config, folder: Path, media: bool) -> list[Entry]:
     found += [(f"media/{name}", file.stat().st_size, file) for name in names if (file := config.media_dir / name).is_file()]
     manifest = {
         "made_at": clock.iso(clock.now()), "castwerk": __version__, "schema": schema, "media": media, "accounts": accounts, "posts": posts,
-        "size": sum(size for _, size, _ in found),
+        "size": sum(size for _, size, _ in found), "made_by": made_by,
     }
     lists = (("manifest.json", manifest), ("files.json", {name: size for name, size, _ in found}))
     return [*((name, len(text), text) for name, value in lists if (text := json.dumps(value).encode())), *found]
@@ -465,10 +478,15 @@ def _write(source: Opened, name: str, size: int, sizes: dict[str, int], folder: 
 def _check_content(folder: Path) -> None:
     Fernet((folder / "secret.key").read_bytes().strip())  # a ValueError if it is no key. Castwerk could not start with it
     with closing(sqlite3.connect(folder / "castwerk.db")) as con:
-        if con.execute("PRAGMA user_version").fetchone()[0] > len(SCHEMA):
+        [version] = con.execute("PRAGMA user_version").fetchone()
+        if version > len(SCHEMA):
             raise _newer()
-        # Without a password, the first visitor could take over everything.
-        if con.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or not con.execute("SELECT 1 FROM settings WHERE key='password'").fetchone():
+        # Without an owner who has a password, the first visitor could take over everything. Of the one in the settings, the upgrade makes an owner.
+        if version >= PEOPLE:
+            owner = con.execute("SELECT 1 FROM users WHERE owner=1 AND password<>''").fetchone()
+        else:
+            owner = con.execute("SELECT 1 FROM settings WHERE key='password' AND json_type(value)='text'").fetchone()
+        if not owner or con.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise _damaged()
 
 
@@ -495,9 +513,9 @@ def _seal_anew(db: Database, old: Fernet, new: Fernet) -> None:
         except InvalidToken:
             return found[0]  # it only looks like one
 
-    for table, key, column in (("accounts", "id", "secrets"), ("settings", "key", "value")):
-        for row in db.all(f"SELECT {key} AS at, {column} AS text FROM {table}"):
-            db.run(f"UPDATE {table} SET {column}=? WHERE {key}=?", re.sub(r"gAAAAA[\w-]{60,}=*", change, row["text"]), row["at"])
+    for table, column in (("accounts", "secrets"), ("settings", "value"), ("brand_settings", "value")):
+        for row in db.all(f"SELECT rowid AS at, {column} AS text FROM {table}"):
+            db.run(f"UPDATE {table} SET {column}=? WHERE rowid=?", re.sub(r"gAAAAA[\w-]{60,}=*", change, row["text"]), row["at"])
 
 
 def _there(new: Path, current: Path, item: dict) -> bool:
@@ -602,6 +620,7 @@ def _calm(database: Path, installation: str, made_at: str | None) -> None:
             return  # done before the interruption
         db.set_setting("installation", installation)  # so every browser forgets what it kept of the other state
         db.run("DELETE FROM sessions")
+        db.run("DELETE FROM settings WHERE key='given_password'")  # CASTWERK_PASSWORD is for the first owner again, as the page says
         db.set_setting("pause", True)
         db.run("UPDATE targets SET status=resume, resume='' WHERE status='running' AND resume<>''")  # only a rehearsal or a fill-in
         rows = db.all("SELECT id, status, committed_at FROM targets WHERE status='running' OR status='queued' AND due_at <= ?", now)
@@ -614,7 +633,8 @@ def _calm(database: Path, installation: str, made_at: str | None) -> None:
                 hint = "It may be online already. Look at the account before you publish it again."
             db.update("targets", row["id"], status=state, error=error, hint=hint, finished_at=now)
             db.insert("log", target_id=row["id"], at=now, level="warning", message=error)
-        live.restored(db, now)
+        for brand in db.all("SELECT id FROM brands"):
+            live.restored(db.of(brand["id"]), now)
         db.set_setting("restored", {"made_at": made_at, "missed": len(rows)})  # shown until the pause ends for the first time
 
 
@@ -635,7 +655,7 @@ class Upload:
     so it never needs its space twice."""
 
     def __init__(self, request: Request, session: str | None) -> None:
-        self.session, self.token, self.folder = session, "", None  # the last two as soon as it is complete
+        self.session, self.token, self.folder, self.made_by = session, "", None, ""  # the last three as soon as it is complete
         self._loop, self._stream = asyncio.get_running_loop(), aiter(request.stream())
         self.replaced = self._loop.create_future()
 
@@ -672,7 +692,7 @@ async def _restart(publisher) -> None:
     end_process()
 
 
-def routes(config: Config, db: Database, publisher, browsers, sessions, client: Callable, cookie: str, local_name: Callable) -> APIRouter:
+def routes(config: Config, db: Database, people: People, publisher, browsers, sessions, client: Callable, cookie: str, local_name: Callable) -> APIRouter:
     router = APIRouter()
     prepared: dict[str, Prepared] = {}
     making, unpacking = asyncio.Lock(), asyncio.Lock()
@@ -712,7 +732,7 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
         folder = config.data_dir / f"{MAKING}{secrets.token_hex(8)}"
         try:
             await copy_state(folder)
-            entries = await asyncio.to_thread(_entries, config, folder, body.media)
+            entries = await asyncio.to_thread(_entries, config, folder, body.media, current.get().name if people.count() > 1 else "")
             key, head = await asyncio.to_thread(new_head, body.password)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
@@ -737,7 +757,7 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
         # Stricter than the sign-in, because this password opens everything at once.
         if not sessions.attempt(who, WRONG):
             raise HTTPException(429, "too many attempts, wait five minutes")
-        if not await asyncio.to_thread(check_password, body.password, db.setting("password")):
+        if not await asyncio.to_thread(people.knows, current.get().id, body.password):
             raise HTTPException(403, "the password is wrong")
         sessions.succeeded(who)
         if len(body.password) < 10:  # CASTWERK_PASSWORD may be shorter. Here wrong attempts are counted, for a file nobody counts them
@@ -772,11 +792,12 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
             if os.path.ismount(config.data_dir / name):
                 raise HTTPException(409, f"The folder “{name}” is a drive of its own here, so Castwerk cannot swap it. The README shows how to open a backup by hand.")
 
-    def swap(folder: Path) -> JSONResponse:
-        """The point of no return: the next start puts this folder in place."""
+    def swap(folder: Path, name: str) -> JSONResponse:
+        """The point of no return: the next start puts this folder in place. ``name``: whose password the sign-in page talks about, see Backup.tsx"""
         folder.rename(config.data_dir / READY)
         done.append(True)
-        return JSONResponse({"restarts": in_container(), "keeps_password": bool(config.password)}, background=BackgroundTask(_restart, publisher))
+        answer = {"restarts": in_container(), "keeps_password": bool(config.password), "name": name}
+        return JSONResponse(answer, background=BackgroundTask(_restart, publisher))
 
     @router.post("/api/backup/before")
     async def go_back():
@@ -789,7 +810,7 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
         folder = config.data_dir / f"{UNPACKING}{secrets.token_hex(8)}"
         async with unpacking:
             await asyncio.to_thread(_order, folder, None)
-        return swap(folder)
+        return swap(folder, _first_owner(config.data_dir / BEFORE / "castwerk.db"))
 
     @router.delete("/api/backup/before")
     async def delete_before():
@@ -804,9 +825,11 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
         """Raises unless this visitor may replace everything. Returns whether the installation is still empty."""
         if bearer(request.headers.get("authorization")) is not None:
             raise HTTPException(403, "an API key cannot do this, use the web interface")
-        if db.setting("password") is not None:
-            if not sessions.valid(request.cookies.get(cookie)):
+        if people.exist():
+            if current.get() is NOBODY:
                 raise HTTPException(401, "please sign in")
+            if not current.get().owner:
+                raise HTTPException(403, "only the owner of this Castwerk can do this")
             return False
         if not local_name(request.headers.get("host", "")):  # the same rule as for the first password
             raise HTTPException(403, "to restore a backup here, open Castwerk with localhost or its IP address")
@@ -842,10 +865,10 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
                     return await asyncio.to_thread(look, start, password, config.data_dir)
                 folder = config.data_dir / f"{UNPACKING}{secrets.token_hex(8)}"
                 manifest = await asyncio.to_thread(_stage, config, folder, mine.pull, password, fresh)
-                if fresh and db.setting("password") is not None:
+                if fresh and people.exist():
                     await asyncio.to_thread(_sweep, config.data_dir)
                     raise BackupError("Somebody has chosen a password for this installation in the meantime. Sign in with it, then restore the backup.", 409)
-            mine.folder, mine.token = folder, secrets.token_urlsafe(24)
+            mine.folder, mine.token, mine.made_by = folder, secrets.token_urlsafe(24), manifest.get("made_by", "")  # 0.1 did not know who
             asyncio.get_running_loop().call_later(PATIENCE, expire, mine)
             return {**manifest, "token": mine.token}
         except BackupError as error:
@@ -861,7 +884,8 @@ def routes(config: Config, db: Database, publisher, browsers, sessions, client: 
         may_restore(request)
         if done or not upload or not upload.token or body.token != upload.token or upload.session != request.cookies.get(cookie):
             raise HTTPException(404, "This backup is not waiting any more. Upload it again.")
-        return swap(upload.folder)
+        first = _first_owner(upload.folder / "new" / "castwerk.db")
+        return swap(upload.folder, first if config.password else first and upload.made_by)
 
     return router
 

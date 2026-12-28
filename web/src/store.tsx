@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { get, signedOut } from './api'
 import { settle } from './installation'
 import { resume } from './uploads'
-import type { Account, Brand, Media, Platform, Post, Settings, State } from './types'
+import type { Account, Brand, Me, Media, Platform, Post, Role, Settings, State } from './types'
 
 type Data = {
   platforms: Platform[]
@@ -28,6 +28,11 @@ type Store = Data & {
   account: (id: number) => Account | undefined
   brand: (id: number) => Brand | undefined
   file: (id: number) => Media | undefined
+  /** Whether a file was deleted, or belongs to a project of others and to no post of this person. Until that is known, it is neither here nor gone. */
+  gone: (file: number) => boolean
+  me: Me
+  /** Whether this person has at least this role in a project. The server decides, this only hides what it would refuse. */
+  may: (brand: number | null | undefined, role?: Role) => boolean
   loadOlder: () => Promise<void>
   /** Make sure that file() knows these, however old they are. The files of all posts are known already. */
   want: (files: number[]) => void
@@ -39,7 +44,9 @@ const PATHS: Record<Kind, string> = {
   platforms: '/platforms', brands: '/brands', accounts: '/accounts', posts: '/posts', media: '/media', settings: '/settings', state: '/state',
 }
 const RELOADS: Record<string, Kind[]> = {
-  brands: ['brands'], accounts: ['accounts'], posts: ['posts'], target: ['posts', 'accounts'], media: ['media'], settings: ['settings', 'state'],
+  brands: ['brands', 'posts', 'media'], // the posts of a deleted project are gone as well
+  accounts: ['accounts'], posts: ['posts'], target: ['posts', 'accounts'], media: ['media'], settings: ['settings', 'state'],
+  people: ['state', 'brands', 'accounts', 'posts', 'media'], // somebody may have joined a project, or left it
 }
 const PAGE = 500
 
@@ -53,7 +60,7 @@ async function loadMedia(pages: number): Promise<Pick<Data, 'media' | 'older'>> 
   }
 }
 
-const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => (target.options.media as number[] | undefined) ?? [])]
+export const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => (target.options.media as number[] | undefined) ?? [])]
 
 const Context = createContext<Store | null>(null)
 
@@ -70,6 +77,7 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
   const pages = useRef(1)
   const [wanted, setWanted] = useState<number[]>([])
   const [extra, setExtra] = useState<Media[]>([])
+  const [searched, setSearched] = useState<number[]>([])
   const listeners = useRef(new Set<(event: LiveEvent) => void>())
   const counter = useRef(0)
 
@@ -82,7 +90,7 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
   const reload = useCallback(async (...kinds: Kind[]) => {
     const loaded = await Promise.all(kinds.map(async (kind) => (kind === 'media' ? loadMedia(pages.current) : { [kind]: await get(PATHS[kind]) })))
     const all: Partial<Data> = Object.assign({}, ...loaded)
-    if (all.state && !settle(all.state.installation)) return // the page starts anew, because a backup was restored
+    if (all.state && !settle(all.state.installation, all.state.me?.id)) return // the page starts anew, because a backup was restored or somebody else has signed in
     setData((old) => ({ ...old, ...all }))
   }, [])
   const loadOlder = useCallback(() => {
@@ -162,16 +170,21 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
     }
   }, [reload, say])
 
-  // With many files, a post may use some that are older than the loaded pages. What does not come back was deleted.
+  // A post may use files that are older than the loaded pages, or of a project that is not theirs. What does not come back was deleted.
+  const complete = !data.older && data.state?.me?.owner
   useEffect(() => {
-    if (!data.older || !data.media || !data.posts) return
+    if (!data.media || !data.posts || complete) return
     const known = new Set(data.media.map((item) => item.id))
     const missing = [...new Set([...data.posts.flatMap(filesOf), ...wanted])].filter((id) => !known.has(id))
     const parts = Array.from({ length: Math.ceil(missing.length / 100) }, (_, index) => missing.slice(index * 100, index * 100 + 100))
     let current = true
-    Promise.all(parts.map((ids) => get<Media[]>(`${PATHS.media}?ids=${ids.join(',')}`))).then((found) => current && setExtra(found.flat()), () => {})
+    Promise.all(parts.map((ids) => get<Media[]>(`${PATHS.media}?ids=${ids.join(',')}`))).then((found) => {
+      if (!current) return
+      setExtra(found.flat())
+      setSearched(missing)
+    }, () => {})
     return () => { current = false }
-  }, [data.posts, data.media, data.older, wanted])
+  }, [data.posts, data.media, complete, wanted])
 
   const value = useMemo(() => {
     const ready = (Object.keys(PATHS) as Kind[]).every((kind) => data[kind] !== undefined)
@@ -181,14 +194,17 @@ export function StoreProvider({ children, waiting }: { children: ReactNode; wait
     const accounts = new Map(all.accounts.map((a) => [a.id, a]))
     const brands = new Map(all.brands.map((b) => [b.id, b]))
     const media = new Map([...extra, ...all.media].map((m) => [m.id, m]))
+    const me = all.state.me!
     return {
-      ...all, reload, say, act, onEvent, toasts, offline, loadOlder, want,
+      ...all, me,
+      may: (brand: number | null | undefined, role: Role = 'editor') => me.owner || (role === 'manager' ? ['manager'] : ['manager', 'editor']).includes(me.projects[String(brand)]), reload, say, act, onEvent, toasts, offline, loadOlder, want,
       platform: (key: string) => platforms.get(key),
       account: (id: number) => accounts.get(id),
       brand: (id: number) => brands.get(id),
       file: (id: number) => media.get(id),
+      gone: (id: number) => !media.has(id) && (!!complete || searched.includes(id)),
     } satisfies Store
-  }, [data, extra, reload, say, act, onEvent, toasts, offline, loadOlder, want])
+  }, [data, extra, complete, searched, reload, say, act, onEvent, toasts, offline, loadOlder, want])
 
   return value ? <Context.Provider value={value}>{children}</Context.Provider> : <>{waiting}</>
 }

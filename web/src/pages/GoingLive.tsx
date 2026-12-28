@@ -13,19 +13,19 @@ const Around = ({ text, children }: { text: Text; children: ReactNode }) => {
   return <>{before}{children}{after}</>
 }
 
-/** How Castwerk learns that the stream has started. */
-export function GoingLive() {
+/** How Castwerk learns that the stream of a project has started. */
+export function GoingLive({ brand }: { brand: number }) {
   const store = useStore()
   const { act } = store
-  const [live, setLive, load] = useLive()
+  const [live, setLive, load] = useLive(brand)
   const [connecting, setConnecting] = useState(false)
   if (!live) return null
 
   const { twitch } = live
-  const change = (values: Partial<LiveState>) => act(async () => setLive(await put<LiveState>('/live', values)), t('Saved'))
-  const disconnect = () => confirm(live.scripts ? t('Disconnect Twitch? Posts that wait for your stream then only go out through OBS.') : t('Disconnect Twitch? Castwerk then does not notice any more when you go live.')) && act(async () => setLive(await del<LiveState>('/live/twitch')), t('Disconnected'))
+  const change = (values: Partial<LiveState>) => act(async () => setLive(await put<LiveState>(`/live?brand=${brand}`, values)), t('Saved'))
+  const disconnect = () => confirm(live.scripts ? t('Disconnect Twitch? Posts that wait for your stream then only go out through OBS.') : t('Disconnect Twitch? Castwerk then does not notice any more when you go live.')) && act(async () => setLive(await del<LiveState>(`/live/twitch?brand=${brand}`)), t('Disconnected'))
   const script = () => act(async () => {
-    const file = await send<{ name: string; content: string }>('/live/script', { address: location.origin })
+    const file = await send<{ name: string; content: string }>(`/live/script?brand=${brand}`, { address: location.origin })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(new Blob([file.content], { type: 'text/plain' }))
     link.download = file.name
@@ -85,7 +85,7 @@ function ConnectTwitch({ live, onChange, onClose }: { live: LiveState; onChange:
   const done = twitch.connected
   const begin = async () => {
     setBusy(true)
-    await store.act(async () => onChange(await send<LiveState>('/live/twitch', { client_id: own ? id : '', client_secret: own ? secret : '' })))
+    await store.act(async () => onChange(await send<LiveState>(`/live/twitch?brand=${live.brand_id}`, { client_id: own ? id : '', client_secret: own ? secret : '' })))
     setBusy(false)
   }
   return (

@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 from castwerk import language
@@ -47,3 +48,26 @@ def test_the_german_table_fits():
         holes = re.findall(r"\{(\d*)\}", german)
         assert len(holes) == text.count("{}") and (not any(holes) or sorted(map(int, holes)) == list(range(len(holes)))), text
         assert (text[:1] == " ", text[-1:] == " ", text.count("\n")) == (german[:1] == " ", german[-1:] == " ", german.count("\n")), text
+
+
+def test_a_hostile_text_takes_no_time():
+    """A foreign server may have said it. Everybody else waits while it is translated."""
+    for unit in (" → ", " (", ") ", ": ", "\n", ". A", "“", " → x (y) ", "a: "):
+        for size in (900, 4900, 200_000):
+            text = (unit * size)[:size]
+            for shown in (text, f"x{text}", f"{(' → ' * size)[: size // 2]}{text[: size // 2]}"):
+                start = time.perf_counter()
+                tr(shown, "de")
+                assert time.perf_counter() - start < 0.5, (unit, size)
+
+
+def test_the_first_place_that_fits():
+    """A hole takes as little as it can, and gives back what is needed for the rest."""
+    for pieces, text, found in (
+        (["", " is ", ""], "a is b is c", ["a", "b is c"]), (["x", "x"], "x", None), (["x", "x"], "xx", [""]), (["", "ab", "b"], "aabb", ["a", ""]),
+        (["", "ab", "b"], "aab", None), (["a", "", "c"], "abc", ["", "b"]), (["", ": ", ""], "one: two: three", ["one", "two: three"]),
+    ):
+        parts = language._parts(pieces, text)
+        assert (parts and [text[start:end] for start, end in parts]) == found
+        usual = re.fullmatch("(.*?)".join(map(re.escape, pieces)), text, re.S)
+        assert (list(usual.groups()) if usual else None) == found

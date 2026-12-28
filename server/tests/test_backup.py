@@ -1,3 +1,4 @@
+# ruff: noqa: F811 - fixtures of other files are imported
 """Backup and restore with the real application: make data, back it up, restore it somewhere else, start again, compare."""
 
 import asyncio
@@ -23,20 +24,25 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from playwright.async_api import expect
+from test_api import PASSWORD as API_PASSWORD
+from test_api import client, fake, guest  # noqa: F401
 from test_design import WEB, interface, packages  # noqa: F401
 from test_design import opened as browser
+from test_people import WHO, office  # noqa: F401
 
 from castwerk import app as app_module
 from castwerk import backup, clock
 from castwerk.app import COOKIE, OPEN_PATHS, create_app
 from castwerk.config import Config
 from castwerk.db import SCHEMA, Database
+from castwerk.keys import ApiKeys
+from castwerk.people import People
 from castwerk.vault import Vault, hash_password
 
 PASSWORD = "Größe 🎉 zählt nicht"
 SECRETS = {"token": "123456:ABCdef-ghiJKLmnoPQRstuVWXyz_0123456789"}
 HEADER = {"X-Castwerk": "1"}
-TABLES = ("brands", "accounts", "media", "posts", "slots", "snippets")
+TABLES = ("users", "members", "brands", "accounts", "media", "posts", "slots", "snippets")
 
 
 @pytest.fixture(autouse=True)
@@ -74,12 +80,19 @@ def at(**later) -> str:
     return clock.iso(clock.now() + timedelta(**later))
 
 
+def person(db: Database, name: str = "Owner", password: str = PASSWORD, projects: dict | None = None) -> str:
+    """Somebody who has signed in, the owner unless there are projects. Returns their cookie."""
+    people = People(db)
+    user_id = people.add(name, projects is None, projects or {})
+    people.set_password(user_id, password)
+    return app_module.Sessions(db).create(user_id)
+
+
 def fill(client, samples: Path) -> None:
     """An installation somebody has worked with for a while."""
     db, config, now = client.db, client.config, at()
-    db.set_setting("password", hash_password(PASSWORD))
     db.set_setting("timezone", "Europe/Berlin")
-    client.cookies.set(COOKIE, app_module.Sessions(db).create())
+    client.cookies.set(COOKIE, person(db))
     db.insert("brands", name="Zweite Marke 🎮", created_at=now)
     db.insert("slots", brand_id=2, weekday=4, time="18:00")
     db.insert("snippets", brand_id=2, name="Tags", text="#live")
@@ -151,13 +164,12 @@ async def restored(client, content) -> dict:
 
 def signed_in(client) -> None:
     """As a browser of its own, each time."""
-    if client.db.setting("password") is None:
-        client.db.set_setting("password", hash_password(PASSWORD))
-    client.cookies.set(COOKIE, app_module.Sessions(client.db).create())
+    owner = People(client.db).first_owner()
+    client.cookies.set(COOKIE, app_module.Sessions(client.db).create(owner["id"]) if owner else person(client.db))
 
 
 def rows(db: Database) -> dict:
-    return {table: db.all(f"SELECT * FROM {table} ORDER BY id") for table in TABLES}
+    return {table: db.all(f"SELECT * FROM {table} ORDER BY rowid") for table in TABLES}
 
 
 def files(folder: Path) -> dict[str, bytes]:
@@ -188,7 +200,7 @@ async def test_round_trip(source, empty, ended):
 
     async with opened(empty) as client:
         about = await ok(sent(client, content[: 3 * backup.PIECE], params={"check": True}))
-        assert (about["accounts"], about["posts"], about["media"]) == (2, 1, True) and about["size"] > 1000
+        assert (about["accounts"], about["posts"], about["media"]) == (2, 1, True) and about["size"] > 1000 and about["made_by"] == ""
         assert not leftovers(empty)
         await restored(client, content)
         assert ended == [1] and client.db.all("SELECT * FROM accounts") == []  # nothing has changed until the restart
@@ -203,7 +215,7 @@ async def test_round_trip(source, empty, ended):
         assert (empty.data_dir / "selectors.json").read_text() == '{"x": {"post": "button"}}'
         assert client.db.setting("installation") not in (source.db.setting("installation"), None)  # so no browser mixes the two up
         # Neither the old sign-in nor the key for scripts works here, but the password does.
-        assert (await ok(client.get("/api/state"))) | {"language": ""} == {"setup": False, "signed_in": False, "language": ""}
+        assert (await ok(client.get("/api/state"))) | {"language": ""} == {"setup": False, "signed_in": False, "language": "", "names": False}
         assert (await client.get("/api/posts", headers={"Authorization": f"Bearer {key}"})).status_code == 401
         client.cookies.clear()
         await ok(client.post("/api/login", json={"password": PASSWORD}))
@@ -222,7 +234,7 @@ async def test_nothing_goes_out_by_itself(source, empty):
         assert not any(row["resume"] for row in found.values())
         assert client.db.setting("pause") is True and client.db.setting("restored")["missed"] == 3
         assert client.db.one("SELECT COUNT(*) AS n FROM log WHERE level='warning'")["n"] == 3
-        assert client.db.setting("live_memory")["restored"] > at(minutes=-1)  # the rest of it is in test_live.py
+        assert all(client.db.of(brand).setting("live_memory")["restored"] > at(minutes=-1) for brand in (1, 2))  # the rest of it is in test_live.py
         signed_in(client)
         await ok(client.put("/api/settings", json={"grace_minutes": 5}))
         assert (await ok(client.get("/api/backup")))["restored"]["missed"] == 3
@@ -238,9 +250,8 @@ async def test_the_old_state_is_kept_until_somebody_deletes_it(source, empty):
     content = await made(source)
     other = Fernet.generate_key()
     async with opened(empty) as client:
-        client.db.set_setting("password", hash_password("the other password"))
+        client.cookies.set(COOKIE, person(client.db, password="the other password"))
         client.db.insert("brands", name="Only here", created_at=at())
-        client.cookies.set(COOKIE, app_module.Sessions(client.db).create())
         (empty.media_dir / "old.jpg").write_bytes(b"old picture")
         (empty.data_dir / "secret.key").write_bytes(other)
         assert (await ok(client.get("/api/backup")))["before"] is None
@@ -254,7 +265,7 @@ async def test_the_old_state_is_kept_until_somebody_deletes_it(source, empty):
         assert not (empty.media_dir / "old.jpg").exists() and len(client.db.all("SELECT * FROM accounts")) == 2
         await ok(client.post("/api/login", json={"password": PASSWORD}))
         overview = await ok(client.get("/api/backup"))
-        assert overview["before"] == {"size": sum(map(len, files(old).values())), "accounts": 0, "posts": 1} and overview["restored"]["missed"] == 3
+        assert overview["before"] == {"size": sum(map(len, files(old).values())), "accounts": 0, "posts": 1, "owners": ["Owner"]} and overview["restored"]["missed"] == 3
         await ok(client.delete("/api/backup/before"))
         assert not old.exists() and (await ok(client.get("/api/backup")))["before"] is None
 
@@ -305,7 +316,9 @@ async def test_a_file_deleted_during_the_download(source, empty):
 
 
 async def test_a_computer_with_a_key_of_its_own(source, empty, monkeypatch):
-    source.db.set_setting("twitch", {"sealed": source.app.state.vault.seal({"secret": "live"}), "name": "me", "looks_like": "gAAAAA" + "x" * 80})
+    twitch = {"sealed": source.app.state.vault.seal({"secret": "live"}), "name": "me", "looks_like": "gAAAAA" + "x" * 80}
+    for store in (source.db, source.db.of(1), source.db.of(2)):
+        store.set_setting("twitch", twitch)
     content = await made(source)
     own = Fernet.generate_key().decode()
     monkeypatch.setenv("CASTWERK_SECRET_KEY", own)
@@ -314,8 +327,9 @@ async def test_a_computer_with_a_key_of_its_own(source, empty, monkeypatch):
     async with opened(empty) as client:
         vault = client.app.state.vault
         assert vault.open(client.db.one("SELECT secrets FROM accounts")["secrets"]) == SECRETS
-        twitch = client.db.setting("twitch")
-        assert vault.open(twitch["sealed"]) == {"secret": "live"} and (twitch["name"], twitch["looks_like"]) == ("me", "gAAAAA" + "x" * 80)
+        for store in (client.db, client.db.of(1), client.db.of(2)):
+            found = store.setting("twitch")
+            assert vault.open(found["sealed"]) == {"secret": "live"} and (found["name"], found["looks_like"]) == ("me", "gAAAAA" + "x" * 80)
         assert not (empty.data_dir / "secret.key").exists()
 
 
@@ -338,9 +352,8 @@ async def test_a_backup_of_a_computer_with_a_key_of_its_own(config, empty, sampl
 async def test_only_with_the_password(source):
     for _ in range(4):
         await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
-    await made(source)  # the right one starts the count again
-    for _ in range(5):
-        await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
+    await made(source)  # the right one does not count, and does not forgive the wrong ones
+    await refused(source.post("/api/backup", json={"password": "a guess"}), 403, "password is wrong")
     await refused(source.post("/api/backup", json={"password": PASSWORD}), 429, "five minutes")
     assert leftovers(source.config) == []
 
@@ -348,7 +361,7 @@ async def test_only_with_the_password(source):
 async def test_not_with_a_short_password(source):
     """CASTWERK_PASSWORD may be short. On this page the wrong attempts are counted, but nobody counts them for a file."""
     for password, answer in (("nine char", 422), ("ten chars!", 200)):
-        source.db.set_setting("password", hash_password(password))
+        People(source.db).set_password(1, password)
         reply = await source.post("/api/backup", json={"password": password})
         assert reply.status_code == answer and (answer == 200 or "too short" in reply.json()["detail"])
 
@@ -364,7 +377,7 @@ async def test_guesses_count_for_the_sign_in_too(source):
 async def test_the_address_works_once_and_only_for_who_asked(source, monkeypatch):
     address = (await ok(source.post("/api/backup", json={"password": PASSWORD})))["address"]
     mine = source.cookies[COOKIE]
-    source.cookies.set(COOKIE, app_module.Sessions(source.db).create())
+    signed_in(source)
     await refused(source.get(address), 404, "expired")
     source.cookies.clear()
     await refused(source.get(address), 401, "sign in")
@@ -514,7 +527,7 @@ def member(name: str, content: bytes, kind: bytes = tarfile.REGTYPE, link: str =
 def parts(tmp_path) -> dict[str, bytes]:
     """The smallest content that can be restored."""
     with closing(Database(tmp_path / "parts.db")) as db:
-        db.set_setting("password", hash_password(PASSWORD))
+        person(db)
     return {"castwerk.db": (tmp_path / "parts.db").read_bytes(), "secret.key": Fernet.generate_key()}
 
 
@@ -588,10 +601,24 @@ async def test_the_list_has_to_be_right(parts, empty):
         await rejected(empty, bad, 422, "damaged")
 
 
-async def test_a_broken_database(parts, empty, tmp_path):
-    with closing(sqlite3.connect(tmp_path / "parts.db")) as con:
-        con.executescript("DELETE FROM settings;")
-    await rejected(empty, packed({**parts, "castwerk.db": (tmp_path / "parts.db").read_bytes()}), 422, "damaged")  # anybody could choose a password
+async def test_a_backup_without_an_owner(parts, empty, tmp_path):
+    """Anybody could choose a password and take over what is in it."""
+    old = f"INSERT INTO settings VALUES ('password', '{json.dumps(hash_password(PASSWORD))}');"
+    for number, change in enumerate((
+        "DELETE FROM users;", f"DELETE FROM users; {old}",  # it is too late for that place, no upgrade looks there any more
+        "UPDATE users SET password='';", "UPDATE users SET owner=0;", "DROP TABLE users;",
+    )):
+        copy = tmp_path / f"{number}.db"
+        shutil.copy(tmp_path / "parts.db", copy)
+        with closing(sqlite3.connect(copy)) as con:
+            con.executescript(change)
+        await rejected(empty, packed({**parts, "castwerk.db": copy.read_bytes()}), 422, "damaged")
+    for change in ("", "INSERT INTO settings VALUES ('password', 'null');", f"{old} CREATE TABLE users (id INTEGER);"):  # of version 0.1
+        content = old_database(tmp_path / "old.db", change)
+        await rejected(empty, packed({**parts, "castwerk.db": content}, schema=OLD), 422, "damaged")
+
+
+async def test_a_broken_database(parts, empty):
     broken = bytearray(parts["castwerk.db"])
     broken[4096 * 3 : 4096 * 5] = os.urandom(4096 * 2)
     await rejected(empty, packed({**parts, "castwerk.db": bytes(broken)}), 422, "damaged")
@@ -636,7 +663,218 @@ async def test_a_foreign_file_cannot_eat_all_memory(parts, empty, monkeypatch):
         await rejected(empty, head + bytes(100), 422, "damaged")
 
 
+# ---------------------------------------------------------------- version 0.1, which had one password for everybody
+
+OLD = backup.PEOPLE - 1
+ONE_PASSWORD = f"INSERT INTO settings VALUES ('password', '{json.dumps(hash_password(PASSWORD))}');"
+
+
+def old_database(path: Path, content: str) -> bytes:
+    path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(path)) as con:
+        for number, step in enumerate(SCHEMA[:OLD], start=1):
+            con.executescript(f"BEGIN;{step};PRAGMA user_version={number};COMMIT;")
+        con.executescript(content)
+    return path.read_bytes()
+
+
+def old_data(folder: Path) -> Config:
+    """The data directory of an installation that was never updated."""
+    config = Config(data_dir=folder, web_dir=folder / "web")
+    vault = Vault(folder)
+    old_database(config.db_path, f"""{ONE_PASSWORD}
+        INSERT INTO settings VALUES ('language', '"de"'), ('installation', '"first"'), ('live_memory', '{{"fired": "2026-01-01T00:00:00Z"}}'),
+            ('twitch', '"{vault.seal({"refresh": "r0"})}"');
+        INSERT INTO sessions VALUES ('t', 'now', '2999-01-01T00:00:00Z');
+        INSERT INTO api_keys(name, token_hash, ending, created_at) VALUES ('k', '{ApiKeys._hash("cwk_old")}', 'x', 'now');
+        INSERT INTO brands(id, name, created_at) VALUES (1, 'A', 'now'), (2, 'B', 'now');
+        INSERT INTO accounts(id, brand_id, platform, label, secrets, created_at) VALUES (1, 2, 'x', 'X', '{vault.seal(SECRETS)}', 'now');
+        INSERT INTO media(name, file, kind, mime, size, sha256, created_at) VALUES ('a', 'a.jpg', 'image', 'image/jpeg', 7, '', 'now');
+        INSERT INTO posts(id, brand_id, media, status, created_at, updated_at) VALUES (1, 2, '[1]', 'live', 'now', 'now');
+    """)
+    (config.media_dir / "a.jpg").write_bytes(b"picture")
+    profile(config, 1)
+    return config
+
+
+def old_backup(config: Config) -> bytes:
+    """As version 0.1 has made it: without the name of anybody."""
+    names = ("castwerk.db", "secret.key", "media/a.jpg", "profiles/1/Local State")
+    return packed({name: (config.data_dir / name).read_bytes() for name in names}, schema=OLD, accounts=1, posts=1)
+
+
+def test_version_0_1_knew_no_people():
+    assert "CREATE TABLE users" in SCHEMA[backup.PEOPLE - 1] and not any("users" in step for step in SCHEMA[:OLD])
+
+
+@pytest.mark.parametrize("own_key", [False, True])
+async def test_a_backup_of_version_0_1(empty, tmp_path, monkeypatch, own_key):
+    """Its password becomes the one of the owner. What was sealed in the settings belongs to a project now."""
+    content = old_backup(old_data(tmp_path / "old"))
+    if own_key:
+        monkeypatch.setenv("CASTWERK_SECRET_KEY", Fernet.generate_key().decode())
+    async with opened(empty) as client:
+        about = await ok(sent(client, content))
+        assert (about["accounts"], about["posts"]) == (1, 1) and (await ok(decided(client, about["token"])))["name"] == ""
+    async with opened(empty) as client:
+        db, vault = client.db, client.app.state.vault
+        [owner] = People(db).all()
+        assert owner["owner"] and not owner["invited"] and db.setting("password") is None
+        await ok(client.post("/api/login", json={"password": PASSWORD}))
+        state = await ok(client.get("/api/state"))
+        assert state["me"]["owner"] and state["language"] == "de" and state["pause"] is True and not state["names"]
+        assert vault.open(db.one("SELECT secrets FROM accounts")["secrets"]) == SECRETS and vault.open(db.setting("twitch")) == {"refresh": "r0"}
+        assert db.of(2).setting("live_memory")["restored"] and files(empty.media_dir) == {"a.jpg": b"picture"}
+        await made(client)
+
+
+async def test_the_kept_state_is_of_version_0_1(source, tmp_path):
+    """Somebody has restored a backup with version 0.1, updates, and then wants to go back."""
+    old = old_data(tmp_path / "old").data_dir
+    source.db.close()
+    kept = source.config.data_dir / "before-restore"
+    kept.mkdir()
+    for name in ("castwerk.db", "secret.key", "media", "profiles"):
+        (old / name).rename(kept / name)
+    async with opened(source.config) as client:
+        signed_in(client)
+        about = (await ok(client.get("/api/backup")))["before"]
+        assert (about["accounts"], about["posts"]) == (1, 1)
+        assert (await ok(client.post("/api/backup/before")))["name"] == ""
+    async with opened(source.config) as client:
+        assert [brand["name"] for brand in client.db.all("SELECT name FROM brands ORDER BY id")] == ["A", "B"] and client.db.all("SELECT * FROM sessions") == []
+        assert client.db.setting("pause") is True and client.app.state.vault.open(client.db.setting("twitch")) == {"refresh": "r0"}
+        await refused(sent(client, b"x"), 401, "sign in")
+        await ok(client.post("/api/login", json={"password": PASSWORD}))
+        assert (await client.get("/api/posts", headers={"Authorization": "Bearer cwk_old"})).status_code == 200
+        await ok(client.post("/api/backup/before"))  # and back to the state of this version
+
+
+async def test_a_restore_of_version_0_1_that_waits_for_the_update(empty, tmp_path):
+    """The container has stopped with a backup in the waiting room, and starts again with this version."""
+    old, ready = old_data(tmp_path / "old").data_dir, empty.data_dir / "restore-ready"
+    (ready / "new").mkdir(parents=True)
+    for name in ("castwerk.db", "secret.key", "media", "profiles"):
+        (old / name).rename(ready / "new" / name)
+    (ready / "restore.json").write_text(json.dumps({"installation": "second", "made_at": at(), "fresh": False}))
+    old_database(empty.db_path, ONE_PASSWORD)
+    async with opened(empty) as client:
+        assert leftovers(empty) == ["before-restore"] and client.db.setting("installation") == "second"
+        await refused(sent(client, b"x"), 401, "sign in")
+        await ok(client.post("/api/login", json={"password": PASSWORD}))
+
+
+async def test_opening_a_backup_of_version_0_1_by_hand(tmp_path):
+    (tmp_path / "a.castwerk").write_bytes(old_backup(old_data(tmp_path / "old")))
+    backup.open_by_hand(tmp_path / "a.castwerk", tmp_path / "opened", PASSWORD)
+    async with opened(Config(data_dir=tmp_path / "opened", web_dir=tmp_path)) as client:
+        await ok(client.post("/api/login", json={"password": PASSWORD}))
+
+
+# ---------------------------------------------------------------- with people
+
+
+async def test_everybody_is_in_the_backup(source, empty):
+    """Anna, who is an owner too, makes it. Its password is hers, and everybody keeps their own."""
+    people, theirs = People(source.db), {name: f"the password of {name}" for name in ("Anna", "Ben", "Cleo")}
+    source.cookies.set(COOKIE, person(source.db, "Anna", theirs["Anna"]))
+    person(source.db, "Ben", theirs["Ben"], {2: "manager"})
+    person(source.db, "Cleo", theirs["Cleo"], {1: "editor", 2: "editor"})
+    invited, forgot = people.invite(people.add("Dana", False, {1: "editor"})), people.invite(4)
+    before = rows(source.db)
+    await refused(source.post("/api/backup", json={"password": PASSWORD}), 403, "password is wrong")  # that of the other owner
+    ready = await ok(source.post("/api/backup", json={"password": theirs["Anna"]}))
+    content = (await source.get(ready["address"])).content
+    async with opened(empty) as client:
+        await refused(sent(client, content), 403, "does not open")
+        assert (await ok(sent(client, content, theirs["Anna"], params={"check": True})))["made_by"] == "Anna"
+        token = (await ok(sent(client, content, theirs["Anna"])))["token"]
+        assert (await ok(decided(client, token)))["name"] == "Anna"
+    async with opened(empty) as client:
+        after = rows(client.db)
+        no_links = [{**user, "invite_hash": "", "invite_expires": ""} for user in before["users"]]
+        assert after["users"] == no_links != before["users"] and after["members"] == before["members"] and len(after["members"]) == 4
+        assert (await ok(client.get("/api/state")))["names"] is True
+        for link in (invited, forgot):
+            await refused(client.post("/api/join", json={"token": link}), 404, "does not work any more")
+        await refused(client.post("/api/login", json={"password": PASSWORD}), 401, "wrong name or password")
+        for name, password in {"Owner": PASSWORD, **theirs}.items():
+            await ok(client.post("/api/login", json={"name": name, "password": password}))
+        me = (await ok(client.get("/api/state")))["me"]
+        assert (me["name"], me["owner"], me["projects"]) == ("Cleo", False, {"1": "editor", "2": "editor"})
+
+
+async def test_the_password_from_outside_belongs_to_somebody_who_can_sign_in(source, empty):
+    """Not to an owner who has never followed the invitation, although that number is lower."""
+    source.db.run("UPDATE users SET owner=1, password='' WHERE id=1")
+    source.db.run("UPDATE users SET owner=1 WHERE name='Anna'")
+    source.db.insert("users", name="Bo", password="x:y", created_at="now")  # so the page asks for a name
+    source.cookies.set(COOKIE, person(source.db, "Anna"))
+    content = await made(source)
+    empty.password = "from the outside"
+    async with opened(empty) as client:
+        await ok(client.post("/api/login", json={"password": "from the outside"}))
+        name = (await restored(client, content))["name"]
+        assert name == "Anna"
+    async with opened(empty) as client:
+        await ok(client.post("/api/login", json={"name": name, "password": "from the outside"}))
+        assert (await ok(client.get("/api/state")))["me"]["name"] == "Anna"
+
+
+async def test_the_password_from_outside_belongs_to_the_first_owner(source, empty):
+    """Although Anna has made the backup with hers."""
+    source.cookies.set(COOKIE, person(source.db, "Anna"))
+    content = await made(source)
+    empty.password = "from the outside"
+    async with opened(empty) as client:
+        await ok(client.post("/api/login", json={"password": "from the outside"}))
+        answer = await restored(client, content)
+        assert answer["keeps_password"] and answer["name"] == "Owner"
+    async with opened(empty) as client:
+        await refused(client.post("/api/login", json={"name": "Owner", "password": PASSWORD}), 401, "wrong name")
+        await ok(client.post("/api/login", json={"name": "Anna", "password": PASSWORD}))
+        await ok(client.post("/api/login", json={"name": "Owner", "password": "from the outside"}))
+        assert (await ok(client.post("/api/backup/before")))["name"] == ""  # there was only one person
+
+
 # ---------------------------------------------------------------- who may do it
+
+BACKUP = {  # (method, address): what the owner gets. Nobody else may do any of it, see the table in test_people.py
+    ("GET", "/api/backup"): 200,
+    ("POST", "/api/backup"): 200,
+    ("GET", "/api/backup/{token}"): 404,  # it has expired
+    ("POST", "/api/backup/before"): 200,
+    ("DELETE", "/api/backup/before"): 200,
+    ("POST", "/api/restore"): 200,
+    ("POST", "/api/restore/now"): 404,  # nothing is waiting
+}
+
+
+@pytest.mark.parametrize(("method", "path"), BACKUP, ids=str)
+async def test_only_the_owner_does_anything_with_backups(office, parts, ended, method, path):
+    """Everybody else could take all accounts with them, or put their own installation in the place of this one."""
+    kept = office.client.config.data_dir / "before-restore"
+    kept.mkdir()
+    (kept / "castwerk.db").write_bytes(parts["castwerk.db"])
+    content = {"/api/backup": {"password": API_PASSWORD}, "/api/restore": packed(parts), "/api/restore/now": {"token": "x"}}.get(path) if method == "POST" else None
+    for who in reversed(WHO):  # the owner is the last one
+        for more in ({}, {"params": {"check": True}}) if path == "/api/restore" else ({},):
+            reply = await office.ask(who, method, path, content, headers={"X-Backup-Password": quote(PASSWORD)}, **more)
+            assert reply.status_code == (BACKUP[method, path] if who == "owner" else 401 if who == "nobody" else 403), (who, reply.text)
+        if who != "owner":
+            assert leftovers(office.client.config) == ["before-restore"] and not ended, who
+
+
+async def test_an_owner_who_is_none_any_more(office, parts, ended):
+    """Between the two steps somebody else can take the role away."""
+    db = office.db
+    office.cookies["anna"] = person(db, "Anna", PASSWORD)
+    waiting = (await ok(office.ask("anna", "POST", "/api/restore", packed(parts), headers={"X-Backup-Password": quote(PASSWORD)})))["token"]
+    ready = await ok(office.ask("anna", "POST", "/api/backup", {"password": PASSWORD}))
+    await ok(office.ask("owner", "PUT", f"/api/people/{People(db).count()}", {"name": "Anna", "projects": {"1": "manager"}}))
+    await refused(office.ask("anna", "POST", "/api/restore/now", {"token": waiting}), 403, "only the owner")
+    await refused(office.ask("anna", "GET", ready["address"]), 403, "only the owner")
+    assert not ended
 
 
 async def test_an_empty_installation_only_under_a_local_name(source, empty):
@@ -647,7 +885,9 @@ async def test_an_empty_installation_only_under_a_local_name(source, empty):
         await refused(decided(client, "a guess"), 403, "localhost")
     async with opened(empty) as client:
         assert (await client.post("/api/restore", content=content, headers={"X-Castwerk": "0"})).status_code == 403
-        client.db.set_setting("password", hash_password("chosen by somebody"))
+        user = People(client.db).add("Somebody", True, {})  # who has not chosen a password yet
+        await refused(sent(client, content), 401, "sign in")
+        People(client.db).set_password(user, "chosen by somebody")
         for more in ({}, {"params": {"check": True}}):
             await refused(sent(client, content, **more), 401, "sign in")
         for method, path in (("GET", "/api/backup"), ("POST", "/api/backup"), ("GET", "/api/backup/x"), ("POST", "/api/backup/before"), ("DELETE", "/api/backup/before")):
@@ -660,7 +900,7 @@ async def test_a_password_chosen_during_the_upload(source, empty, ended):
     async with opened(empty) as client:
         async def upload():
             yield content[:5000]
-            client.db.set_setting("password", hash_password("chosen by somebody"))
+            person(client.db, password="chosen by somebody")
             yield content[5000:]
 
         await refused(sent(client, upload()), 409, "in the meantime")
@@ -668,13 +908,14 @@ async def test_a_password_chosen_during_the_upload(source, empty, ended):
 
 
 async def test_a_key_for_scripts_may_do_none_of_it(source, empty):
+    """Also not one from before there were projects, which can reach all of them like the owner."""
     key = (await ok(source.post("/api/keys", json={"name": "script"})))["key"]
-    script = {"Authorization": f"Bearer {key}"}
-    for method, path in (
-        ("GET", "/api/backup"), ("POST", "/api/backup"), ("GET", "/api/backup/x"), ("POST", "/api/backup/before"), ("DELETE", "/api/backup/before"),
-        ("POST", "/api/restore"), ("POST", "/api/restore/now"),
-    ):
-        await refused(source.request(method, path, headers=script, json={"token": "x"} if path.endswith("now") else None), 403, "API key cannot")
+    source.db.insert("api_keys", name="old", token_hash=ApiKeys._hash("cwk_old"), ending="x", user_id=1, created_at="now")
+    for token in (key, "cwk_old"):
+        for method, path in BACKUP:
+            content = {"token": "x"} if path.endswith("now") else None
+            reply = source.request(method, path.format(token="x"), headers={"Authorization": f"Bearer {token}"}, json=content)
+            await refused(reply, 403, "API key cannot")
     assert "/api/restore" in OPEN_PATHS and not any(path.startswith("/api/backup") for path in OPEN_PATHS)
 
 
@@ -833,7 +1074,7 @@ async def test_only_who_uploaded_it_can_decide_and_only_once(source, ended):
     source.cookies.set(COOKIE, mine)
     await refused(decided(source, "a guess"), 404, "not waiting")
     assert not ended
-    assert await ok(decided(source, token)) == {"restarts": backup.in_container(), "keeps_password": False}
+    assert await ok(decided(source, token)) == {"restarts": backup.in_container(), "keeps_password": False, "name": ""}
     await refused(decided(source, token), 404, "not waiting")
     assert ended == [1]
 
@@ -865,10 +1106,10 @@ async def test_the_way_back(source, empty, samples, ended):
         client.app.state.publisher._running[1] = None
         await refused(client.post("/api/backup/before"), 409, "publishing a post")
         client.app.state.publisher._running.clear()
-        assert set(await ok(client.post("/api/backup/before"))) == {"restarts", "keeps_password"} and ended == [1, 1]
+        assert set(await ok(client.post("/api/backup/before"))) == {"restarts", "keeps_password", "name"} and ended == [1, 1]
         assert len(client.db.all("SELECT * FROM accounts")) == 2  # nothing has changed until the restart
     async with opened(empty, dict(client.cookies)) as client:
-        assert [brand["name"] for brand in client.db.all("SELECT name FROM brands")] == ["My brand", "Only here", "And this"]
+        assert [brand["name"] for brand in client.db.all("SELECT name FROM brands")] == ["My project", "Only here", "And this"]
         assert files(empty.media_dir) == {"own.jpg": b"own picture"} and files(empty.profiles_dir) == own
         assert leftovers(empty) == ["before-restore"] and len(files(empty.data_dir / "before-restore" / "media")) == 3
         # What went out in the meantime is not known here, so everything is as calm as after a restore.
@@ -1055,14 +1296,15 @@ async def pause(page, on: bool) -> None:
     await page.evaluate("(content) => fetch('/api/settings', content)", content)
 
 
-async def test_stopping_at_the_last_moment(parts, config, interface, ended, monkeypatch):  # noqa: F811
+async def test_stopping_at_the_last_moment(parts, config, interface, ended, monkeypatch):
     """Everything has arrived, only the disk is slow."""
     go_on = threading.Event()
     monkeypatch.setattr(backup.os, "sync", lambda: go_on.wait(10))
     async with browser(config, interface) as page:
         await choose(page, packed(parts))
         await expect(page.get_by_text("API keys and the script for OBS stop working")).to_be_visible()
-        await expect(page.get_by_text("This deletes the state that is still kept")).to_have_count(0)
+        for words in ("This deletes the state that is still kept", "Everybody signs in with the name", "The people are in the file"):
+            await expect(page.get_by_text(words)).to_have_count(0)
         for way in ("button", "Escape"):
             await page.get_by_role("button", name="Replace everything").click()
             await expect(page.get_by_text("Almost done")).to_be_visible()
@@ -1082,7 +1324,7 @@ async def test_stopping_at_the_last_moment(parts, config, interface, ended, monk
         await settled(lambda: ended == [1])
 
 
-async def test_the_way_back_in_the_settings(parts, config, interface, ended):  # noqa: F811
+async def test_the_way_back_in_the_settings(parts, config, interface, ended):
     (config.data_dir / "before-restore").mkdir()
     (config.data_dir / "before-restore" / "castwerk.db").write_bytes(parts["castwerk.db"])
     async with browser(config, interface) as page:
@@ -1097,7 +1339,36 @@ async def test_the_way_back_in_the_settings(parts, config, interface, ended):  #
         await expect(page.get_by_text("The kept state is back.")).to_be_visible()
 
 
-async def test_the_answer_to_the_decision_gets_lost(parts, config, interface, ended):  # noqa: F811
+@pytest.mark.parametrize(("then", "words"), [
+    ("Owner", ""), ("Olaf", "Owner: Olaf."), ("", "before version 0.2"),
+])
+async def test_who_can_sign_in_after_going_back(parts, config, interface, tmp_path, then, words):
+    """Whoever goes back may not even exist there, and could not undo it."""
+    kept = config.data_dir / "before-restore"
+    kept.mkdir()
+    if then:
+        (kept / "castwerk.db").write_bytes(parts["castwerk.db"])
+        with sqlite3.connect(kept / "castwerk.db") as con:
+            con.execute("UPDATE users SET name=?", (then,))
+            con.execute("INSERT INTO users(name, owner, created_at) VALUES ('Never came', 1, 'now')")
+        con.close()
+    else:
+        (kept / "castwerk.db").write_bytes((old_data(tmp_path / "old").data_dir / "castwerk.db").read_bytes())
+    async with browser(config, interface) as page:
+        asked = []
+
+        def ask(dialog):
+            asked.append(dialog.message)
+            asyncio.ensure_future(dialog.dismiss())
+
+        page.on("dialog", ask)
+        await page.goto("/#/settings")
+        await page.get_by_role("button", name="Bring back the kept state").click()
+        await settled(lambda: asked)
+        assert words in asked[0] and ("sign in" in asked[0]) == bool(words)
+
+
+async def test_the_answer_to_the_decision_gets_lost(parts, config, interface, ended):
     """It has arrived, so the page must not offer to try again."""
     async def lose(route):
         await route.fetch()
@@ -1114,7 +1385,46 @@ async def test_the_answer_to_the_decision_gets_lost(parts, config, interface, en
         await expect(page.get_by_text("The backup is in place. Sign in with the password it was made with, or")).to_be_visible()
 
 
-async def test_the_note_about_the_restore(config, interface):  # noqa: F811
+@pytest.mark.parametrize(("way", "words"), [
+    ("restore", "The password of the file is the one of Anna."), ("lost", "The password of the file is the one of Anna."),
+    ("outside", "Owner signs in with the password from CASTWERK_PASSWORD, everybody else"), ("kept", "The kept state is back. Everybody signs in with the name"),
+])
+async def test_whose_password_it_is(parts, tmp_path, config, interface, way, words):
+    """Where only one person is, no page says a word about names, see the tests above."""
+    with closing(Database(tmp_path / "parts.db")) as db:
+        person(db, "Anna", "the password of Anna")
+    several = {**parts, "castwerk.db": (tmp_path / "parts.db").read_bytes()}
+    if way == "kept":
+        (config.data_dir / "before-restore").mkdir()
+        (config.data_dir / "before-restore" / "castwerk.db").write_bytes(several["castwerk.db"])
+
+    async def lose(route):
+        await route.fetch()
+        await route.abort()
+
+    async with browser(config, interface) as page:
+        config.password = "from the outside" if way == "outside" else ""
+        person(page.db, "Ben", projects={1: "editor"})
+        await page.goto("/#/settings")
+        await expect(page.get_by_text("The people are in the file too")).to_be_visible()
+        if way == "kept":
+            page.once("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
+            await page.get_by_role("button", name="Bring back the kept state").click()
+            await expect(page.get_by_role("dialog", name="Bring back the kept state")).to_be_visible()
+        else:
+            if way == "lost":
+                await page.route("**/api/restore/now", lose)
+            await choose(page, packed(several, made_by="Anna"))
+            await expect(page.get_by_text("The password you have just entered is the one of Anna.")).to_be_visible()
+            await page.get_by_role("button", name="Replace everything").click()
+            await expect(page.get_by_text("everything in it is fine")).to_be_visible()
+        await settled(lambda: (config.data_dir / "restore-ready").exists())
+        page.db.run("DELETE FROM sessions")  # as after the restart
+        await expect(page.get_by_text(words)).to_be_visible()
+        await expect(page.get_by_label("Name")).to_be_visible()
+
+
+async def test_the_note_about_the_restore(config, interface):
     async with browser(config, interface) as page:
         page.db.set_setting("pause", True)
         keys, back = "Make new ones if you used them", "The kept state was brought back."
@@ -1130,7 +1440,7 @@ async def test_the_note_about_the_restore(config, interface):  # noqa: F811
             await expect(page.get_by_text(back)).to_have_count(0)
 
 
-async def test_no_tab_mixes_up_two_states(config, interface, samples):  # noqa: F811
+async def test_no_tab_mixes_up_two_states(config, interface, samples):
     """The same numbers mean other posts and pictures after a restore."""
     async with browser(config, interface) as page:
         page.db.insert("accounts", brand_id=1, platform="discord", label="Mine", status="connected", created_at=at())
@@ -1194,7 +1504,7 @@ def test_the_real_server_ends_itself_and_starts_with_the_backup(tmp_path, sample
                 answer = client.post("/api/restore", content=file, headers={"X-Backup-Password": quote(PASSWORD)})
             assert answer.status_code == 200, answer.text
             answer = client.post("/api/restore/now", json={"token": answer.json()["token"]})
-            assert answer.status_code == 200 and set(answer.json()) == {"restarts", "keeps_password"}, answer.text
+            assert answer.status_code == 200 and set(answer.json()) == {"restarts", "keeps_password", "name"}, answer.text
             programs[-1].wait(15)  # it ends by itself
             programs.append(start("second"))
             client.cookies.clear()

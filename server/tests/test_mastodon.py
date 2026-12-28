@@ -1,3 +1,5 @@
+import asyncio
+import gzip
 import json
 import re
 
@@ -5,7 +7,7 @@ import httpx
 import pytest
 
 from castwerk.compose import check_target
-from castwerk.platforms import mastodon
+from castwerk.platforms import base, mastodon
 from castwerk.platforms.base import DriverError, File, NeedsLogin, Rejected, StopBeforeSending
 from castwerk.platforms.mastodon import longest_part, publish, verify, weighted_length
 
@@ -304,3 +306,39 @@ async def test_a_server_without_polls(server, make_job):
     server.about["configuration"]["polls"] = {"max_options": 0}
     with pytest.raises(Rejected, match="has no polls"):
         await publish(job)
+
+
+# ---------------------------------------------------------------- a server that wants to harm
+
+
+class Endless(httpx.AsyncByteStream):
+    def __init__(self, part: bytes, pause: float) -> None:
+        self.part, self.pause = part, pause
+
+    async def __aiter__(self):
+        while True:
+            yield self.part
+            await asyncio.sleep(self.pause)
+
+
+@pytest.mark.parametrize(("stream", "more", "words"), [
+    (Endless(b" " * 65536, 0), {}, "DecodingError"), (Endless(b" ", 0.01), {}, "ReadTimeout"),
+    (None, {"content": gzip.compress(b" " * 40_000_000), "headers": {"Content-Encoding": "gzip"}}, "DecodingError"),
+    (None, {"content": gzip.compress(gzip.compress(b" " * 1_000)), "headers": {"Content-Encoding": "gzip, gzip"}}, "DecodingError"),
+])
+async def test_an_answer_without_an_end(monkeypatch, stream, more, words):
+    """Anybody may enter an address here. Its answer must not take the memory or the time of all others."""
+    monkeypatch.setattr(base, "ANSWER_TIME", 0.5)
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=stream, **more) if stream else httpx.Response(200, **more))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: real(**options, transport=transport))
+    async with asyncio.timeout(10):
+        with pytest.raises(DriverError, match=f"social.example cannot be reached .{words}"):
+            await mastodon.verify({"server": "social.example", "token": "t"}, {})
+
+
+async def test_a_packed_answer_is_read_as_usual(monkeypatch):
+    real, packed = httpx.AsyncClient, gzip.compress(b'{"username": "mia"}')
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, content=packed, headers={"Content-Encoding": "gzip"}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: real(**options, transport=transport))
+    assert await mastodon.verify({"server": "social.example", "token": "t"}, {}) == "@mia@social.example"

@@ -50,6 +50,7 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
+POLICY = Path("/etc/opt/chrome_for_testing/policies/managed/castwerk.json")  # see the Dockerfile
 ARRIVAL = 15  # seconds until the page of the user is connected to a window that it has opened
 
 
@@ -92,6 +93,11 @@ class Browsers:
 
     def available(self) -> bool:
         return bool(self.binary() and shutil.which("Xvnc"))
+
+    @property
+    def locked(self) -> bool:
+        """Whether Chromium follows the rules that keep whoever sits in front of it away from the files and ports of Castwerk."""
+        return POLICY.is_file()
 
     @property
     def sandboxed(self) -> bool | None:

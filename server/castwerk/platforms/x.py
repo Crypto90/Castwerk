@@ -54,7 +54,7 @@ def weighted_length(text: str) -> int:
 
 def split_thread(text: str) -> list[str]:
     """A line with only --- starts the next part of a thread."""
-    return [part.strip() for part in re.split(r"\n\s*---\s*(?:\n|$)", text) if part.strip()] or [""]
+    return [part.strip() for part in re.split(r"\n[^\S\n]*---[^\S\n]*(?=\n|$)", text) if part.strip()] or [""]
 
 
 def longest_part(text: str) -> int:

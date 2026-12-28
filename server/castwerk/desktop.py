@@ -36,7 +36,7 @@ async def bridge(socket: WebSocket, browsers: Browsers, account_id: int, allowed
 
     async def until_signed_out() -> None:
         while allowed():
-            await asyncio.sleep(5)
+            await asyncio.sleep(2)
 
     tasks = [asyncio.create_task(part()) for part in (to_client, to_screen, until_signed_out)]
     try:

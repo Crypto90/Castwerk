@@ -2,6 +2,8 @@
 
 A check is a rehearsal like that of a post: the driver works in the mode “rehearse”, in which job.commit() raises
 StopBeforeSending, and that is the good result. One check runs after the other, and a post always goes first.
+
+All projects share one queue, but a manager only learns about the checks of their own projects.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import os
 import sqlite3
 import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,9 +26,11 @@ from . import clock
 from .browser import BrowserBusy
 from .language import tr
 from .media import _run
+from .people import MANAGER, Access
+from .people import current as current_person
 from .platforms import DRIVERS
 from .platforms.base import Driver, DriverError, Job, Platform, PostType, StopBeforeSending
-from .publisher import Publisher, send_notification
+from .publisher import Publisher
 
 LOG = logging.getLogger("castwerk")
 LIMIT = 10 * 60  # seconds for one check, plus the time that its files need
@@ -45,9 +49,11 @@ NOT_STOPPED = "The driver did not stop before the last step."
 SIGNED_OUT = "This account is not connected. Sign in or renew its key, then check again."
 WINDOW = "The browser window of this account is open. Close it, then check again."
 YOUR_TURN = "A post of this account waits for you. Finish it, then check again."
-PHONE_TAKEN = "A post waits for you on this phone. Finish it, then check again."
+PHONE_TAKEN = "A post that waits on this phone comes first. Check again afterwards."
 NO_TIME = "This could not be checked in time, because posts or a pause were in the way."
 BROKE_OFF = "This check broke off because of a problem in Castwerk itself."
+
+Projects = set[int] | None  # those of a manager. None: all of them, for the owner and for Castwerk itself
 
 
 @dataclass(eq=False)
@@ -57,7 +63,9 @@ class Item:
     weekly: bool = False
     asked: bool = False  # by name, so it also runs when nobody seems to be signed in
     stopped: bool = False
+    waits: str = ""  # why it cannot start right now
     before: dict | None = None  # the last result, which counts again when the run is stopped
+    since: float = field(default_factory=time.monotonic)
 
 
 class PostFirst(Exception):
@@ -70,15 +78,13 @@ class Checkup:
         self.vault, self.browsers = publisher.vault, publisher.browsers
         self.current: Item | None = None
         self._queue: list[Item] = []
-        self._waits = ""  # why nothing happens right now
-        self._report: list[tuple[Item, str, str]] | None = None  # (item, status, message) of a weekly run, until somebody stops it
+        self._report: list[tuple[Item, str, str]] = []  # (item, status, message) of a weekly run
         self._wake = asyncio.Event()
 
     # ------------------------------------------------------------ what the web interface asks for
 
-    @property
-    def running(self) -> bool:
-        return bool(self.current or self._queue)
+    def running(self, projects: Projects = None) -> bool:
+        return any(self._of(projects))
 
     def uses(self, account_id: int) -> bool:
         """Its window shows the sample right now, so nobody may press a button in it."""
@@ -91,45 +97,57 @@ class Checkup:
             return False
         return _method(account, item.post_type) == "phone" and self.publisher.phone.of(item.account_id).address == address
 
-    def state(self) -> dict:
+    def state(self, projects: Projects = None) -> dict:
+        owner = projects is None
         found = {(row["account_id"], row["post_type"]): row for row in self.db.all("SELECT * FROM checks")}
         checks = []
-        for account in self._accounts():
+        for account in self._accounts(projects=projects):
             platform = DRIVERS[account["platform"]].platform
             for kind in platform.types:
                 row = found.get((account["id"], kind.key)) or {}
                 checks.append({
                     "account_id": account["id"], "post_type": kind.key, "status": row.get("status", ""), "message": tr(row.get("message", "")),
-                    "hint": tr(row.get("hint", "")), "shot": row.get("shot", ""), "checked_at": row.get("checked_at"), "alone": tr(alone(platform, kind)),
-                    "sign_in_only": _through_the_app(platform, kind),
+                    "hint": tr(row.get("hint", "")), "shot": row.get("shot", ""), "checked_at": row.get("checked_at"), "alone": tr(alone(platform, kind, owner)),
+                    "may_start": owner or _method(account, kind.key) != "phone", "sign_in_only": _through_the_app(platform, kind),
                 })
-        now = self.current and {"account_id": self.current.account_id, "post_type": self.current.post_type}
+        now, waiting = self._of(projects)
+        waits = ""
+        if waiting and not now:
+            waits = "Another check comes first." if self.current else next((item.waits for item in waiting if item.waits), "")
+        mine = {account["brand_id"] for account in self._accounts(projects=projects)}
+        last = max((self.db.of(brand_id).setting("checkup_last") or "" for brand_id in mine), default="")
         return {
-            "running": self.running, "current": now, "left": len(self._queue), "waits": tr(self._waits),
-            "last_run": self.db.setting("checkup_last"), "next_run": self._next_weekly(), "checks": checks,
+            "running": bool(now or waiting), "current": now and {"account_id": now.account_id, "post_type": now.post_type}, "left": len(waiting),
+            "waits": tr(waits), "last_run": last or None, "next_run": self._next_weekly(),
+            "silent": sorted(mine - self._told()), "checks": checks,
         }
 
-    def start(self, account_id: int | None = None, weekly: bool = False) -> bool:
+    def start(self, account_id: int | None = None, weekly: bool = False, projects: Projects = None) -> bool:
         """Line up every post type whose rehearsal leaves nothing behind. Returns whether there is any."""
-        self._report = [] if weekly else None
-        before = len(self._queue)
+        if weekly:
+            self._report = []
+        found = False
         with self.db.transaction():
-            for account in self._accounts(account_id):
+            for account in self._accounts(account_id, projects):
                 platform = DRIVERS[account["platform"]].platform
                 for kind in platform.types:
-                    if not alone(platform, kind):
+                    if alone(platform, kind):
+                        continue
+                    found = True
+                    if item := self._waiting(account["id"], kind.key):  # somebody was a moment faster than the weekly run
+                        item.weekly = weekly
+                    else:
                         self._line_up(Item(account["id"], kind.key, weekly))
-            if account_id is None and len(self._queue) > before:
-                self.db.set_setting("checkup_last", clock.iso(clock.now()))
+                if account_id is None:
+                    self.db.of(account["brand_id"]).set_setting("checkup_last", clock.iso(clock.now()))
         self._changed()
-        return self.running
+        return found
 
     def start_one(self, account_id: int, post_type: str) -> None:
         """Check this one next. Somebody waits for it, so it does not queue up behind the others."""
         if self._is(self.current, account_id, post_type):
             return
-        item = next((item for item in self._queue if self._is(item, account_id, post_type)), None)
-        if item:
+        if item := self._waiting(account_id, post_type):
             self._queue.remove(item)
             self._queue.insert(0, item)
         else:
@@ -138,23 +156,41 @@ class Checkup:
         item.asked = True
         self._changed()
 
-    def stop(self) -> None:
-        """The one that runs is finished, all others get their last result back."""
-        self._report = None
-        if self.current:
-            self.current.stopped = True
-        for item in self._queue:
+    def stop(self, projects: Projects = None) -> None:
+        """The one that runs is finished, all others get their last result back. No message about these: somebody sits in front of it."""
+        now, waiting = self._of(projects)
+        if now:
+            now.stopped, now.weekly = True, False
+        for item in waiting:
             self._restore(item)
-        self._queue.clear()
+        self._queue = [item for item in self._queue if item not in waiting]
+        theirs = {account["id"] for account in self._accounts(projects=projects)}
+        self._report = [] if projects is None else [entry for entry in self._report if entry[0].account_id not in theirs]
         self._changed()
 
     @staticmethod
     def _is(item: Item | None, account_id: int, post_type: str) -> bool:
         return item is not None and (item.account_id, item.post_type) == (account_id, post_type)
 
-    def _accounts(self, account_id: int | None = None) -> list[dict]:
+    def _waiting(self, account_id: int, post_type: str) -> Item | None:
+        return next((item for item in self._queue if self._is(item, account_id, post_type)), None)
+
+    def _of(self, projects: Projects) -> tuple[Item | None, list[Item]]:
+        """The one that runs and those that wait, as far as they belong to these projects."""
+        if projects is None:
+            return self.current, list(self._queue)
+        theirs = {account["id"] for account in self._accounts(projects=projects)}
+        now = self.current if self.current and self.current.account_id in theirs else None
+        return now, [item for item in self._queue if item.account_id in theirs]
+
+    def _accounts(self, account_id: int | None = None, projects: Projects = None) -> list[dict]:
         rows = self.db.all("SELECT * FROM accounts WHERE ? IS NULL OR id=? ORDER BY brand_id, platform, label", account_id, account_id)
-        return [row for row in rows if row["platform"] in DRIVERS]
+        return [row for row in rows if row["platform"] in DRIVERS and (projects is None or row["brand_id"] in projects)]
+
+    def _told(self) -> set[int]:
+        """The projects that get a message when the weekly run finds a problem."""
+        publisher = self.publisher
+        return {row["id"] for row in self.db.all("SELECT id FROM brands") if publisher.address(row["id"]) and publisher.brand_setting(row["id"], "notify_on") != "never"}
 
     # ------------------------------------------------------------ results
 
@@ -222,7 +258,11 @@ class Checkup:
         if not self._queue:
             return
         moved = time.monotonic()
-        while self._queue and time.monotonic() - moved < PATIENCE:
+        while self._queue:
+            now = time.monotonic()
+            for item in [item for item in self._queue if now - max(moved, item.since) >= PATIENCE]:
+                self._queue.remove(item)
+                self._done(item, "skipped", NO_TIME)
             item = self._next()
             if item is None:
                 await self._nap(LOOK)
@@ -245,37 +285,32 @@ class Checkup:
                 self._queue.append(item)
                 self._mark(item, "waiting")
                 self.bus.send("checkup")
-        for item in self._queue:
-            self._done(item, "skipped", NO_TIME)
-        self._queue.clear()
-        self._waits = ""
         self._tidy(BROKE_OFF)
-        if self._report:
-            report, self._report = self._report, None
-            await self._tell(report)
+        report, self._report = self._report, []
+        self._tell(report)
 
     def _done(self, item: Item, status: str, message: str, **more: str) -> None:
         self._save(item, status, message, **more)
-        if item.weekly and self._report is not None:
+        if item.weekly:
             self._report.append((item, status, message))
 
     def _next(self) -> Item | None:
         """The first one that can start, or that has a reason why it cannot be checked at all."""
         accounts = {account["id"]: account for account in self._accounts()}
         self._queue = [item for item in self._queue if item.account_id in accounts]
-        paused, waits = self.publisher.setting("pause"), ""
+        paused, news = self.publisher.setting("pause"), False
         for item in self._queue:
             account = accounts[item.account_id]
             if item.weekly and paused and not item.asked:
-                waits = waits or "Waits until Castwerk is no longer paused."
+                waits = "Waits until Castwerk is no longer paused."
             elif self._obstacle(item, account) or self.publisher.free(account["id"], _method(account, item.post_type)):
                 self._queue.remove(item)
-                self._waits = ""
                 return item
             else:
                 waits = "Waits until the planned posts are out."
-        if self._waits != waits:
-            self._waits = waits
+            news |= item.waits != waits
+            item.waits = waits
+        if news:
             self.bus.send("checkup")
         return None
 
@@ -478,29 +513,36 @@ class Checkup:
         self.db.set_setting("checkup_week", week)  # before the first check, so that a restart does not begin again
         self.start(weekly=True)
 
-    async def _tell(self, results: list[tuple[Item, str, str]]) -> None:
-        """One message about the whole run."""
-        address, wanted = self.publisher.setting("notify_url"), self.publisher.setting("notify_on")
-        red = [(item, message) for item, status, message in results if status == "failed"]
+    def _tell(self, report: list[tuple[Item, str, str]]) -> None:
+        """One message for each project, about its own accounts only."""
+        accounts = {account["id"]: account for account in self._accounts()}
+        for project in self.db.all("SELECT id FROM brands ORDER BY id"):
+            results = [(accounts[item.account_id], item.post_type, status, message) for item, status, message in report
+                       if item.account_id in accounts and accounts[item.account_id]["brand_id"] == project["id"]]
+            if results and (text := self._summary(project["id"], results)):
+                self.publisher.tell(project["id"], text)
+
+    def _summary(self, project: int, results: list[tuple[dict, str, str, str]]) -> str:
+        """What to say about these (account, post type, status, message), or nothing when nobody wants to hear it."""
+        wanted, code = self.publisher.brand_setting(project, "notify_on"), self.publisher.language(project)
+        red = [(account, post_type, message) for account, post_type, status, message in results if status == "failed"]
         lost: set[int] = set()
-        for item, _, message in results:  # nobody is signed in, so no post would go out there. Said once for each account
-            if message == SIGNED_OUT and item.account_id not in lost:
-                lost.add(item.account_id)
-                red.append((item, message))
-        if not address or wanted == "never" or wanted == "problems" and not red:
-            return
-        code, skipped = self.publisher.language(), sum(status == "skipped" and message != SIGNED_OUT for _, status, message in results)
+        for account, post_type, _, message in results:  # nobody is signed in, so no post would go out there. Said once for each account
+            if message == SIGNED_OUT and account["id"] not in lost:
+                lost.add(account["id"])
+                red.append((account, post_type, message))
+        if project not in self._told() or wanted == "problems" and not red:
+            return ""
+        skipped = sum(status == "skipped" and message != SIGNED_OUT for _, _, status, message in results)
         few = ("The weekly check found no problems.", "The weekly check found one problem.")
         lines = [tr(few[len(red)] if len(red) < 2 else f"The weekly check found {len(red)} problems.", code)]
         if skipped:
             lines.append(tr(f"Post types that could not be checked: {skipped}.", code))
-        accounts = {account["id"]: account for account in self._accounts()}
-        for item, message in red[:10]:
-            if account := accounts.get(item.account_id):
-                platform = DRIVERS[account["platform"]].platform
-                where = "" if message == SIGNED_OUT else f", {tr(platform.type(item.post_type).label, code)}"
-                lines.append(f"{account['label']} ({platform.name}){where}: {tr(message, code)}")
-        await send_notification(address, "\n".join(lines))
+        for account, post_type, message in red[:10]:
+            platform = DRIVERS[account["platform"]].platform
+            where = "" if message == SIGNED_OUT else f", {tr(platform.type(post_type).label, code)}"
+            lines.append(f"{account['label']} ({platform.name}){where}: {tr(message, code)}")
+        return "\n".join(lines)
 
 
 def _method(account: dict, post_type: str) -> str:
@@ -512,9 +554,11 @@ def _through_the_app(platform: Platform, kind: PostType) -> bool:
     return platform.method == "browser" and kind.method == "token"
 
 
-def alone(platform: Platform, kind: PostType) -> str:
-    """Why this type is only checked when somebody asks for it by name, or nothing."""
+def alone(platform: Platform, kind: PostType, owner: bool = True) -> str:
+    """Why this type is only checked when somebody asks for it by name, or nothing. Phones belong to the owner."""
     if (kind.method or platform.method) == "phone":
+        if not owner:
+            return "This check takes over the screen of the phone, so only the owner can start it."
         return "This check takes over the screen of the phone, so it only runs when you start it here."
     return f"This check leaves {kind.leaves}, so it only runs when you start it here." if kind.leaves else ""
 
@@ -561,35 +605,47 @@ class CheckupBody(BaseModel):
     post_type: str = Field(default="", max_length=100)  # empty: all that leave nothing behind
 
 
-def routes(checkup: Checkup) -> APIRouter:
+def routes(checkup: Checkup, access: Access) -> APIRouter:
     router = APIRouter()
+
+    def mine() -> Projects:
+        """The projects whose checks this person sees, starts and stops."""
+        if current_person.get().owner:
+            return None
+        projects = access.within("brand_id", MANAGER)[1]
+        if not projects:
+            raise HTTPException(403, "only a manager of this project can do this")
+        return set(projects)
 
     @router.get("/api/checkup")
     async def state():
-        return checkup.state()
+        return checkup.state(mine())
 
     @router.post("/api/checkup")
     async def start(body: CheckupBody):
-        account = None
+        projects, account = mine(), None
         if body.account_id is not None:
-            account = next(iter(checkup._accounts(body.account_id)), None)
-            if account is None:
+            account = access.need("accounts", body.account_id, MANAGER)
+            if account["platform"] not in DRIVERS:
                 raise HTTPException(404, "not found")
         if body.post_type:
             if account is None:
                 raise HTTPException(422, "choose an account for this post type")
             if not DRIVERS[account["platform"]].platform.type(body.post_type):
                 raise HTTPException(422, "this post type does not exist any more")
+            if projects is not None and _method(account, body.post_type) == "phone":
+                raise HTTPException(403, "only the owner can start a check on the phone")
             checkup.start_one(account["id"], body.post_type)
-        elif checkup.running:
+        elif checkup.running(projects):
             raise HTTPException(409, "a check is running already, wait for it or stop it first")
-        elif not checkup.start(body.account_id):
+        elif not checkup.start(body.account_id, projects=projects):
             raise HTTPException(409, "here every post type has to be started by itself: open the list and choose one")
-        return checkup.state()
+        return checkup.state(projects)
 
     @router.delete("/api/checkup")
     async def stop():
-        checkup.stop()
-        return checkup.state()
+        projects = mine()
+        checkup.stop(projects)
+        return checkup.state(projects)
 
     return router

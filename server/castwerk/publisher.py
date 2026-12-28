@@ -13,9 +13,11 @@ Life of a target:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import random
+import socket
 import sqlite3
 import time
 import traceback
@@ -24,6 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -34,6 +37,7 @@ from .db import Database
 from .events import Bus
 from .language import tr
 from .media import DOCUMENT_TYPES, VIDEO_TYPES, MediaError, Pipeline
+from .people import Person
 from .phone import Phone, PhoneError
 from .platforms import DRIVERS
 from .platforms.base import (
@@ -57,14 +61,15 @@ KEEP_FREE = 10  # minutes before a post in which nothing else may start to use i
 SETTINGS = {
     "grace_minutes": 90,  # how late a post may still go out after the server was off
     "timezone": "Europe/Berlin",
-    "notify_url": "",
-    "notify_on": "problems",  # problems | all | never
     "cache_gb": 5,
     "pause": False,
-    "language": "",  # empty: that of the browser
     "checkup": "never",  # never | weekly
     "checkup_day": 0,  # 0 = Monday
     "checkup_time": "10:00",
+}
+BRAND_SETTINGS = {  # each project has its own
+    "notify_url": "",
+    "notify_on": "problems",  # problems | all | never
 }
 YOUR_TURN = "It is time: let Castwerk fill it in, check it, then press the button."
 ENDS = {  # what the log says at the end when there is no error
@@ -103,9 +108,16 @@ class Publisher:
         self.beat = time.monotonic()  # the last sign of life of the main loop
         self._limits = {
             "browser": Places(config.max_browsers),
-            "token": Places(4),
             "phone": Places(1),
         }
+
+    def _place(self, account_id: int, method: str) -> Places:
+        """Browsers and the phone are shared by all. But the server of an account can take as long as it likes, and somebody may
+        have chosen it for that. So every project has places of its own for these."""
+        if method != "token":
+            return self._limits[method]
+        account = self.db.one("SELECT brand_id FROM accounts WHERE id=?", account_id)
+        return self._limits.setdefault(f"token {account['brand_id'] if account else 0}", Places(4))
 
     def setting(self, key: str):
         return self.db.setting(key, SETTINGS[key])
@@ -233,6 +245,12 @@ class Publisher:
         if self.browsers.in_use(target["account_id"]):
             self._hold(target, "Waits until the window of this account is closed.")
             return
+        if self._foreign(target["id"]):
+            self._finish(
+                target["id"], "failed", error="The account of this post belongs to another project now",
+                hint="Somebody who is in both projects can press “Post it now”.",
+            )
+            return
         driver = DRIVERS.get(target["platform"])
         if driver is None:
             self._finish(target["id"], "failed", error=f"{target['platform']} is not supported any more")
@@ -255,6 +273,23 @@ class Publisher:
             self._changed(target["id"])
             return
         self._launch(target["id"], target["account_id"], "auto")
+
+    def _foreign(self, target_id: int) -> bool:
+        """The account has moved to another project, or it was in another one from the start. Then whoever stands behind the post has
+        to belong there still: neither somebody who was taken out of it, nor somebody who has changed the words without ever being in it.
+        A key of one project may be in the hands of others there. But where nobody else works, it can only be a script of the owner."""
+        return self.db.one(
+            "SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id JOIN accounts a ON a.id=t.account_id WHERE t.id=? AND a.brand_id<>p.brand_id"
+            " AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.released_by AND (u.owner=1 OR EXISTS"
+            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=a.brand_id))"
+            " OR u.id=-p.released_by AND u.owner=1 AND NOT EXISTS (SELECT 1 FROM members))", target_id,
+        ) is not None
+
+    def stand_behind(self, post_id: int, person: Person, targets: list[int]) -> None:
+        """Somebody starts these again, or at another time. They change no words, so they only take over the post where it would stay
+        behind otherwise: its other accounts may be in a project that they are not in."""
+        if any(self._foreign(target_id) for target_id in targets):
+            self.db.update("posts", post_id, released_by=person.releases)
 
     def _pace(self, target: dict, platform, options: dict, now: datetime) -> datetime | None:
         """When this account may post next, or None for right now."""
@@ -302,7 +337,7 @@ class Publisher:
                 "posts", brand_id=post["brand_id"], title=post["title"], text=post["text"], link=post["link"],
                 media=post["media"], status="scheduled", scheduled_at=clock.iso(due), timezone=post["timezone"],
                 repeat=post["repeat"], repeat_day=anchor, repeat_time=time_of_day, repeat_until=post["repeat_until"],
-                created_at=stamp, updated_at=stamp,
+                created_by=post["created_by"], released_by=post["released_by"], created_at=stamp, updated_at=stamp,
             )
             for target in targets:
                 self.db.insert(
@@ -321,11 +356,12 @@ class Publisher:
 
     def free(self, account_id: int, method: str) -> bool:
         """Whether something else may use this account: no post works with it or needs it soon, and there is a place left."""
-        return account_id not in self._busy_accounts and account_id not in self._wanted and not self._limits[method].locked() and not self._due(account_id, KEEP_FREE)
+        busy = account_id in self._busy_accounts or account_id in self._wanted
+        return not busy and not self._place(account_id, method).locked() and not self._due(account_id, KEEP_FREE)
 
     def needed(self, account_id: int, method: str) -> bool:
         """Whether a post or the user waits for what borrow() has taken."""
-        return self._limits[method].waiting > 0 or account_id in self._wanted or self._due(account_id)
+        return self._place(account_id, method).waiting > 0 or account_id in self._wanted or self._due(account_id)
 
     @asynccontextmanager
     async def for_the_user(self, account_id: int, seconds: float = 20) -> AsyncIterator[None]:
@@ -353,7 +389,7 @@ class Publisher:
         self._lent.add(account_id)
         try:
             self.bus.send("accounts")
-            async with self._limits[method]:
+            async with self._place(account_id, method):
                 yield
         finally:
             self._busy_accounts.discard(account_id)
@@ -374,6 +410,7 @@ class Publisher:
         self.bus.send("target", target=target_id)
 
     def _finish(self, target_id: int, status: str, url: str = "", error: str = "", hint: str = "", shot: str = "") -> None:
+        url = url[:2000]
         self.db.update(
             "targets", target_id, status=status, url=url, error=error, hint=hint, shot=shot, finished_at=clock.iso(clock.now())
         )
@@ -480,7 +517,7 @@ class Publisher:
             self._displace(target_id, account["id"], method)
         try:
             job = await self._job(target, account, post, driver, mode)
-            async with self._limits[method]:
+            async with self._place(account["id"], method):
                 result = await asyncio.wait_for(driver.publish(job), JOB_TIMEOUT + job.patience)
         except StopBeforeSending as stop:
             shot = getattr(stop, "shot", "")
@@ -551,7 +588,7 @@ class Publisher:
     def explain(self, what: str, account: dict, error: Exception) -> tuple[str, str]:
         """What to tell the user: (message, hint). An account that needs them is marked."""
         hint = getattr(error, "hint", "")
-        message = str(error).strip() or ("this took too long" if isinstance(error, TimeoutError) else type(error).__name__)
+        message = str(error).strip()[:1000] or ("this took too long" if isinstance(error, TimeoutError) else type(error).__name__)
         known = isinstance(error, (DriverError, MediaError, BrowserError, PhoneError))
         if not known:
             LOG.error("%s failed: %s", what, self.vault.hide("".join(traceback.format_exception(error)), account["secrets"]))
@@ -567,7 +604,9 @@ class Publisher:
                 "Enter a new key in the settings of this account, then try again." if by_key
                 else "Open the account, finish what the page asks for, then try again."
             )
-        return message, hint
+        # Everybody in the project reads this, and the phone stands in the network of the owner.
+        phone = self.phone.of(account["id"]).address if self.phone else ""
+        return message.replace(phone, "phone") if phone else message, hint
 
     def _failed(self, target_id: int, account: dict, error: Exception, mode: str, before: str, attempts: int) -> None:
         shot = getattr(error, "shot", "")
@@ -597,56 +636,100 @@ class Publisher:
 
     # ------------------------------------------------------------ notifications
 
-    def tell(self, text: str) -> None:
-        """Something that is not about one post."""
-        if self.setting("notify_url") and self.setting("notify_on") != "never":
-            task = asyncio.get_running_loop().create_task(send_notification(self.setting("notify_url"), tr(text, self.language())))
-            self._notices.add(task)
-            task.add_done_callback(self._notices.discard)
+    def brand_setting(self, brand_id: int, key: str):
+        return self.db.of(brand_id).setting(key, BRAND_SETTINGS[key])
 
-    def language(self) -> str:
-        """For everything that nobody has asked for right now."""
-        return self.setting("language") or self.db.setting("seen_language", "en")
+    def tell(self, brand_id: int, text: str) -> None:
+        """Something about a project that is not about one post. Several projects may send to the same address."""
+        names = {row["id"]: row["name"] for row in self.db.all("SELECT id, name FROM brands")}
+        text = f"{names.get(brand_id, '')}: {text}" if len(names) > 1 else text
+        if self.address(brand_id) and self.brand_setting(brand_id, "notify_on") != "never":
+            self._send(brand_id, text)
+
+    def _send(self, brand_id: int, text: str) -> None:
+        """Without waiting for it: an address that somebody has chosen may never answer."""
+        task = asyncio.get_running_loop().create_task(self.send(brand_id, text))
+        self._notices.add(task)
+        task.add_done_callback(self._notices.discard)
+
+    async def send(self, brand_id: int, text: str) -> str:
+        """Returns an error or ''. Who has entered the address decides again whether it may be one at home: its name can point there meanwhile."""
+        address, by = self.address(brand_id), self.addressee(brand_id)
+        if by is not None and not by["owner"] and not await asyncio.to_thread(public_address, address):
+            return "only the owner can enter an address in the network at home"
+        return await send_notification(address, tr(text, self.language(brand_id)))
+
+    def addressee(self, brand_id: int) -> dict | None:
+        """Whoever has entered the address of this project. None when it is from before there were people."""
+        number = self.db.of(brand_id).setting("notify_by")
+        return number and (self.db.one("SELECT id, name, owner, language FROM users WHERE id=?", number) or {"id": 0, "name": "", "owner": 0, "language": ""})
+
+    def address(self, brand_id: int) -> str:
+        """Where the messages of a project go. Nowhere, when whoever has entered the address does not manage the project any more."""
+        by = self.addressee(brand_id)
+        still = by is None or by["owner"] or self.db.one("SELECT 1 FROM members WHERE user_id=? AND brand_id=? AND role='manager'", by["id"], brand_id)
+        return self.brand_setting(brand_id, "notify_url") if still else ""
+
+    def language(self, brand_id: int) -> str:
+        """For everything that nobody has asked for right now: that of whoever has entered the address, or of the owner."""
+        owner = self.db.one("SELECT language FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1")
+        return (
+            (self.addressee(brand_id) or {}).get("language") or self.db.of(brand_id).setting("notify_language")
+            or (owner["language"] if owner else "") or self.db.setting("seen_language", "en")
+        )
 
     def _notify_soon(self, target_id: int, status: str, url: str, error: str) -> None:
-        wanted = self.setting("notify_on")
-        address = self.setting("notify_url")
-        if not address or wanted == "never" or (wanted == "problems" and status == "done"):
-            return
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             return
         row = self.db.one(
-            "SELECT p.title, p.text, a.label, a.platform FROM targets t JOIN posts p ON p.id=t.post_id"
+            "SELECT p.brand_id, p.title, p.text, a.label, a.platform, a.brand_id AS home FROM targets t JOIN posts p ON p.id=t.post_id"
             " JOIN accounts a ON a.id=t.account_id WHERE t.id=?", target_id,
         )
+        wanted = self.brand_setting(row["brand_id"], "notify_on")
+        if not self.address(row["brand_id"]) or wanted == "never" or (wanted == "problems" and status == "done"):
+            return
         name = ((row["title"] or row["text"]).strip() or "Post").splitlines()[0][:80]
         words = {
             "done": "is online", "waiting": "waits for you: Castwerk fills it in, you press the button", "failed": "failed",
             "uncertain": "needs a look: it may be online", "missed": "was missed",
         }
+        by = self.addressee(row["brand_id"])
+        if row["home"] != row["brand_id"] and by is not None and not by["owner"]:  # the account has moved, and is not their business any more
+            row["label"], error = "another project", ""
         text = f"{name} → {row['label']} ({row['platform']}) {words.get(status, status)}"
         text += f"\n{error}" if error else f"\n{url}" if url else ""
-        task = loop.create_task(send_notification(address, tr(text, self.language())))
-        self._notices.add(task)
-        task.add_done_callback(self._notices.discard)
+        self._send(row["brand_id"], text)
+
+
+def public_address(address: str) -> bool:
+    """Whether an address is on the internet. Whoever is not the owner must not send anything into their network."""
+    try:
+        found = socket.getaddrinfo(urlsplit(address if "://" in address else f"https://{address.rsplit('@', 1)[-1]}").hostname or "", None)
+    except (OSError, ValueError):
+        return False
+    return bool(found) and all(ipaddress.ip_address(entry[4][0].split("%")[0]).is_global for entry in found)
 
 
 def _loads(value: str | dict | None) -> dict:
     return value if isinstance(value, dict) else json.loads(value or "{}")
 
 
+ANSWER = 20  # seconds that an address may take for a message
+
+
 async def send_notification(address: str, text: str) -> str:
     """Send to a Discord webhook, an ntfy topic or any URL that takes a plain text POST. Returns an error or ''."""
+    if "discord.com/api/webhooks/" in address or "discordapp.com/api/webhooks/" in address:
+        message = {"json": {"content": text[:1900], "allowed_mentions": {"parse": []}}}
+    else:
+        message = {"content": text.encode(), "headers": {"Title": "Castwerk", "Content-Type": "text/plain; charset=utf-8"}}
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            if "discord.com/api/webhooks/" in address or "discordapp.com/api/webhooks/" in address:
-                reply = await client.post(address, json={"content": text[:1900], "allowed_mentions": {"parse": []}})
-            else:
-                reply = await client.post(address, content=text.encode(), headers={"Title": "Castwerk", "Content-Type": "text/plain; charset=utf-8"})
-        return "" if reply.is_success else f"the address answered with {reply.status_code}"
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+        # The limit is for everything together, and nobody reads the answer: it could go on without an end.
+        async with asyncio.timeout(ANSWER), httpx.AsyncClient(timeout=15) as client, client.stream("POST", address, **message) as reply:
+            return "" if reply.is_success else f"the address answered with {reply.status_code}"
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TimeoutError) as error:
         LOG.warning("notification failed: %s", type(error).__name__)
         return f"could not be reached ({type(error).__name__})"
 

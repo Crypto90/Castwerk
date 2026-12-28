@@ -84,29 +84,31 @@ class Sessions:
     def _hash(token: str) -> str:
         return hashlib.sha256(token.encode()).hexdigest()
 
-    def create(self) -> str:
+    def create(self, user_id: int) -> str:
         token = secrets.token_urlsafe(32)
         now = clock.now()
         self.db.run("DELETE FROM sessions WHERE expires_at < ?", clock.iso(now))
         self.db.insert(
             "sessions",
             token_hash=self._hash(token),
+            user_id=user_id,
             created_at=clock.iso(now),
             expires_at=clock.iso(now + timedelta(days=SESSION_DAYS)),
         )
         return token
 
-    def valid(self, token: str | None) -> bool:
+    def user(self, token: str | None) -> int | None:
+        """The number of the user who has signed in with this cookie."""
         if not token:
-            return False
-        row = self.db.one("SELECT expires_at FROM sessions WHERE token_hash=?", self._hash(token))
-        return row is not None and row["expires_at"] > clock.iso(clock.now())
+            return None
+        row = self.db.one("SELECT user_id, expires_at FROM sessions WHERE token_hash=?", self._hash(token))
+        return row["user_id"] if row and row["expires_at"] > clock.iso(clock.now()) else None
 
     def revoke(self, token: str) -> None:
         self.db.run("DELETE FROM sessions WHERE token_hash=?", self._hash(token))
 
-    def revoke_all(self) -> None:
-        self.db.run("DELETE FROM sessions")
+    def revoke_all(self, user_id: int) -> None:
+        self.db.run("DELETE FROM sessions WHERE user_id=?", user_id)
 
     def attempt(self, client: str, limit: int = 8) -> bool:
         """Count a sign-in before its password is checked, so that parallel guesses count too. False = blocked."""
@@ -120,5 +122,7 @@ class Sessions:
             return True
 
     def succeeded(self, client: str) -> None:
+        """This one was right. The wrong ones before still count, they may have been about somebody else's password."""
         with self._lock:
-            self._attempts.pop(client, None)
+            if self._attempts.get(client):
+                self._attempts[client].pop()

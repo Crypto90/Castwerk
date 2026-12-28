@@ -149,6 +149,67 @@ SCHEMA = [
     -- 'live': this key can only say that the stream has started. Anybody who opens the script in OBS can read it.
     ALTER TABLE api_keys ADD COLUMN scope TEXT NOT NULL DEFAULT '';
     """,
+    """
+    -- Who may sign in, and what for, see people.py. Without a password somebody is invited, but has not chosen one yet.
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password TEXT NOT NULL DEFAULT '',
+        owner INTEGER NOT NULL DEFAULT 0,
+        language TEXT NOT NULL DEFAULT '',
+        invite_hash TEXT NOT NULL DEFAULT '',
+        invite_expires TEXT NOT NULL DEFAULT '',
+        seen_at TEXT,
+        created_at TEXT NOT NULL);
+    CREATE TABLE members (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('manager', 'editor')),
+        PRIMARY KEY (user_id, brand_id));
+    -- What belongs to one project: where its messages go, and everything about its stream
+    CREATE TABLE brand_settings (
+        brand_id INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (brand_id, key));
+    ALTER TABLE sessions ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    ALTER TABLE posts ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    -- Who has planned or changed it last, so who stands behind what it says now. Below 0: a key of this person for one project.
+    -- Whoever only starts it again takes over where it would stay behind otherwise, see Publisher.stand_behind.
+    ALTER TABLE posts ADD COLUMN released_by INTEGER NOT NULL DEFAULT 0;
+    -- Without a brand: a file whose project is gone, and a key from before there were projects. Both belong to the owner.
+    ALTER TABLE media ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL;
+    ALTER TABLE api_keys ADD COLUMN brand_id INTEGER REFERENCES brands(id) ON DELETE CASCADE;
+    ALTER TABLE api_keys ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+    -- Whether the accounts of this project may use the phone from the settings, although others work in it. See phone.py
+    ALTER TABLE brands ADD COLUMN phone INTEGER NOT NULL DEFAULT 0;
+
+    INSERT INTO users(name, password, owner, language, created_at)
+        SELECT CASE WHEN (SELECT value FROM settings WHERE key='language')='"de"' THEN 'Admin' ELSE 'Owner' END, json_extract(value, '$'), 1,
+            COALESCE((SELECT json_extract(value, '$') FROM settings WHERE key='language'), ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        FROM settings WHERE key='password' AND json_type(value)='text';
+    UPDATE sessions SET user_id=(SELECT MIN(id) FROM users);
+    UPDATE api_keys SET user_id=(SELECT MIN(id) FROM users);
+    UPDATE posts SET created_by=(SELECT MIN(id) FROM users), released_by=COALESCE((SELECT MIN(id) FROM users), 0);
+    INSERT INTO brand_settings(brand_id, key, value)
+        SELECT b.id, s.key, s.value FROM brands b JOIN settings s
+        ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
+    INSERT INTO brand_settings(brand_id, key, value) SELECT b.id, 'notify_by', u.id FROM brands b JOIN users u JOIN settings s ON s.key='notify_url';
+    -- There was one connection to Twitch for all brands. It stays that way until one of them gets its own, see live.py
+    INSERT INTO brand_settings(brand_id, key, value) SELECT b.id, 'twitch_shared', 'true' FROM brands b JOIN settings s ON s.key='twitch';
+    DELETE FROM settings WHERE key IN (
+        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
+    -- A file belongs to the project that used it first. Others that use it can see it all the same. One that nobody uses
+    -- stays without a project when there are several, because it is not known for which one it was.
+    CREATE TEMP TABLE used AS SELECT CAST(file AS INTEGER) AS file, MIN(post) AS post FROM (
+        SELECT m.value AS file, p.id AS post FROM posts p, json_each(p.media) m
+        UNION ALL SELECT m.value, t.post_id FROM targets t, json_each(t.options, '$.media') m) GROUP BY 1;
+    CREATE UNIQUE INDEX temp.used_by_file ON used(file);
+    UPDATE media SET brand_id=COALESCE(
+        (SELECT p.brand_id FROM used u JOIN posts p ON p.id=u.post WHERE u.file=media.id),
+        (SELECT CASE COUNT(*) WHEN 1 THEN MIN(id) END FROM brands));
+    DROP TABLE used;
+    """,
 ]
 
 JSON_FIELDS = {"options", "media"}
@@ -163,6 +224,12 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     return record
 
 
+PEOPLE = 7  # the step that brought them
+# A number that was deleted must not be given to something new. Otherwise what still waits for the old one, or an open page, would
+# mean the new one, which may belong to another project.
+ONCE = ("brands", "accounts", "posts", "targets", "snippets", "api_keys")
+
+
 class Database:
     def __init__(self, path: Path | str) -> None:
         self._lock = threading.RLock()
@@ -170,16 +237,33 @@ class Database:
         self._con = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._con.row_factory = sqlite3.Row
         self._con.execute("PRAGMA journal_mode=WAL")
-        self._con.execute("PRAGMA foreign_keys=ON")
         self._con.execute("PRAGMA busy_timeout=5000")
         self._migrate()
+        self._con.execute("PRAGMA foreign_keys=ON")
 
     def _migrate(self) -> None:
         version = self._con.execute("PRAGMA user_version").fetchone()[0]
         if version > len(SCHEMA):
             raise RuntimeError("this data directory was written by a newer Castwerk version")
+        self._con.execute("PRAGMA foreign_keys=OFF")  # to replace a table without losing what refers to it
         for number, script in enumerate(SCHEMA[version:], start=version + 1):
-            self._con.executescript(f"BEGIN;{script};PRAGMA user_version={number};COMMIT;")
+            self._con.executescript(f"BEGIN;{script};")
+            for table in ONCE if number == PEOPLE else ():
+                self._count_on(table)
+            self._con.execute(f"PRAGMA user_version={number}")
+            self._con.execute("COMMIT")
+
+    def _count_on(self, table: str) -> None:
+        """SQLite can only do this while a table is created, so it is copied."""
+        parts = self._con.execute("SELECT type, sql FROM sqlite_master WHERE tbl_name=? AND sql IS NOT NULL", (table,)).fetchall()
+        create = next(sql for kind, sql in parts if kind == "table")
+        columns = create[create.index("(") :].replace("INTEGER PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT", 1)
+        self._con.execute(f"CREATE TABLE new_{table} {columns}")
+        self._con.execute(f"INSERT INTO new_{table} SELECT * FROM {table}")
+        self._con.execute(f"DROP TABLE {table}")
+        self._con.execute(f"ALTER TABLE new_{table} RENAME TO {table}")
+        for sql in (sql for kind, sql in parts if kind != "table"):
+            self._con.execute(sql)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -243,6 +327,28 @@ class Database:
             json.dumps(value, ensure_ascii=False),
         )
 
+    def of(self, brand_id: int) -> BrandSettings:
+        return BrandSettings(self, brand_id)
+
     def close(self) -> None:
         with self._lock:
             self._con.close()
+
+
+class BrandSettings:
+    """The settings of one project, with the same two methods as those of the whole installation."""
+
+    def __init__(self, db: Database, brand_id: int) -> None:
+        self.db, self.brand_id = db, brand_id
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        row = self.db.one("SELECT value FROM brand_settings WHERE brand_id=? AND key=?", self.brand_id, key)
+        return default if row is None else json.loads(row["value"])
+
+    def set_setting(self, key: str, value: Any) -> None:
+        """Does nothing for a project that was deleted a moment ago."""
+        self.db.run(
+            "INSERT INTO brand_settings(brand_id, key, value) SELECT id, ?, ? FROM brands WHERE id=?"
+            " ON CONFLICT(brand_id, key) DO UPDATE SET value=excluded.value",
+            key, json.dumps(value, ensure_ascii=False), self.brand_id,
+        )

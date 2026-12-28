@@ -1,255 +1,172 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { del, get, post as send, put } from '../api'
+import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { post as send, put } from '../api'
 import { t, type Text } from '../language'
 import { PhoneForm } from '../Live'
+import { ProjectSelect, useUsualProject } from '../members'
+import { useRoute } from '../route'
 import { useStore } from '../store'
 import { setTheme, theme } from '../theme'
-import { decimal, deviceZone, sameClock, showMoment, WEEKDAYS, zoneName } from '../time'
-import type { ApiKey, Brand, Settings, Slot } from '../types'
+import { decimal, deviceZone, sameClock, zoneName } from '../time'
+import type { Brand, Person, Settings, State } from '../types'
 import { Field, Icon, Segmented, Sheet, Switch } from '../ui'
 import { Backup } from './Backup'
-import { GoingLive } from './GoingLive'
+import { People, usePeople } from './People'
+import { NameAndColor, ProjectSettings } from './Project'
 
 export function SettingsPage({ onSignedOut }: { onSignedOut: () => void }) {
   const store = useStore()
-  const save = (change: Partial<Settings>, done = t('Saved')) => store.act(async () => { await put('/settings', change); await store.reload('settings', 'state', 'posts') }, done)
-  const signOut = async () => { if (await store.act(() => send('/logout'))) onSignedOut() }
+  const { id } = useRoute() // "#/settings/2" shows this project
+  const usual = useUsualProject()
+  const [chosen, setChosen] = useState(Number(id))
+  const brand = store.brand(chosen) ?? usual
+  const people = usePeople()
+  const project = useRef<HTMLDivElement>(null)
   return (
     <>
-      <div className="top"><h1>{t('Settings')}</h1><button className="btn quiet" onClick={signOut}>{t('Sign out')}</button></div>
+      <div className="top"><h1>{t('Settings')}</h1></div>
       <div className="stack" style={{ gap: 18, maxWidth: 860 }}>
-        <section className="panel"><Switch label={t('Pause everything')} help={t('Nothing is published until you turn this off. Posts that become too old meanwhile are marked as missed.')} checked={store.settings.pause} onChange={(pause) => save({ pause }, pause ? t('Paused') : t('Running again'))} /></section>
-        <Appearance />
-        <Brands />
-        <General save={save} />
-        <GoingLive />
-        <Phone />
-        <Keys />
-        <Backup />
-        <Password />
-        <About />
+        <You onSignedOut={onSignedOut} alone={store.me.owner && people?.length === 1} />
+        {brand && (
+          <>
+            <div ref={project} className="row wrap part">
+              <h2>{store.brands.length > 1 ? t('Project') : <span className="brandline"><span className="swatch" style={{ background: brand.color }} />{brand.name}</span>}</h2>
+              <ProjectSelect value={brand.id} onChange={setChosen} />
+            </div>
+            <ProjectSettings key={brand.id} brand={brand} shared={!!people?.some((person) => person.projects[brand.id])} />
+          </>
+        )}
+        {store.me.owner && <ThisCastwerk people={people} onProject={(id) => { setChosen(id); project.current?.scrollIntoView() }} />}
       </div>
     </>
   )
 }
 
-const timesOf = (count: number) => (!count ? t('No posting times yet') : count === 1 ? t('1 posting time a week') : t('{count} posting times a week', { count }))
-const accountsOf = (count: number) => (count === 1 ? t('1 account') : t('{count} accounts', { count }))
+const Line = ({ title, help, children }: { title: string; help?: string; children: ReactNode }) => (
+  <div className="row wrap">
+    <div className="grow" style={{ minWidth: 180 }}><h3>{title}</h3>{help && <p className="small muted">{help}</p>}</div>
+    {children}
+  </div>
+)
 
-function Brands() {
-  const store = useStore()
-  const [open, setOpen] = useState<Brand | 'new' | null>(null)
-  const current = open && open !== 'new' ? store.brand(open.id) : undefined
+/** `alone`: nobody else is here, so nobody has to know that there are names. */
+function You({ onSignedOut, alone }: { onSignedOut: () => void; alone: boolean }) {
+  const { act, me, reload, state } = useStore()
+  const [typed, setTyped] = useState<string>()
+  const name = typed ?? me.name
+  const [look, setLook] = useState(theme)
+  const [changing, setChanging] = useState(false)
+  const signOut = async () => { if (await act(() => send('/logout'))) onSignedOut() }
+  const rename = (event: FormEvent) => { event.preventDefault(); act(async () => { await put('/me', { name }); await reload('state'); setTyped(undefined) }, t('Saved')) }
+  // Texts are fixed when they are drawn, so a new language needs a new page.
+  const speak = async (language: State['language']) => { if (language !== state.language && (await act(() => put('/me', { language })))) location.reload() }
   return (
-    <section className="panel stack">
-      <div className="row"><h2 className="grow">{t('Brands and posting times')}</h2><button className="btn small" onClick={() => setOpen('new')}><Icon name="plus" size={16} />{t('Add brand')}</button></div>
-      <p className="muted small">{t('A brand groups the accounts that belong together: a business, a channel, a client. Its posting times are what “Next free slot” fills.')}</p>
-      <ul className="needs">
-        {store.brands.map((brand) => (
-          <li key={brand.id}>
-            <span className="swatch" style={{ background: brand.color }} />
-            <div className="grow"><b>{brand.name}</b><div className="small muted">{timesOf(brand.slots.length)}, {accountsOf(store.accounts.filter((account) => account.brand_id === brand.id).length)}</div></div>
-            <button className="btn small" onClick={() => setOpen(brand)}>{t('Edit')}</button>
-          </li>
-        ))}
-      </ul>
-      {open && (open === 'new' || current) && <BrandSheet key={current?.id ?? 'new'} brand={current} onClose={() => setOpen(null)} />}
-    </section>
+    <>
+      <div className="row part"><h2 className="grow">{t('You')}</h2><button className="btn small" onClick={signOut}>{t('Sign out')}</button></div>
+      <section className="panel stack" style={{ gap: 18 }}>
+        {!alone && (
+          <form onSubmit={rename}>
+            <Line title={t('Name')} help={t('You sign in with it')}>
+              <input className="input" style={{ width: 200 }} required maxLength={80} autoComplete="off" aria-label={t('Name')} value={name} onChange={(e) => setTyped(e.target.value)} />
+              <button className="btn" disabled={!name.trim() || name.trim() === me.name}>{t('Save')}</button>
+            </Line>
+          </form>
+        )}
+        <Line title={t('Language')}><Segmented label={t('Language')} value={state.language} onChange={speak} options={[['', t('Automatic')], ['en', 'English'], ['de', 'Deutsch']]} /></Line>
+        <Line title={t('Appearance')} help={t('Remembered on this device')}><Segmented label={t('Appearance')} value={look} onChange={(next) => { setTheme(next); setLook(next) }} options={[['auto', t('Automatic')], ['light', t('Light')], ['dark', t('Dark')]]} /></Line>
+        <Line title={t('Password')}><button className="btn" onClick={() => setChanging(true)}>{t('Change password')}</button></Line>
+      </section>
+      {changing && <PasswordSheet onClose={() => setChanging(false)} />}
+    </>
   )
 }
 
-function BrandSheet({ brand, onClose }: { brand?: Brand; onClose: () => void }) {
-  const store = useStore()
-  const [name, setName] = useState(brand?.name ?? '')
-  const [color, setColor] = useState(brand?.color ?? '#2f7de1')
-  const [slots, setSlots] = useState<Slot[]>(brand?.slots ?? [])
-  const [time, setTime] = useState('18:00')
-  const [snippet, setSnippet] = useState({ name: '', text: '' })
-  const add = (days: number[]) => setSlots((old) => [...old, ...days.filter((day) => !old.some((slot) => slot.weekday === day && slot.time === time)).map((weekday) => ({ weekday, time }))].sort((a, b) => a.time.localeCompare(b.time)))
-
-  const save = async () => {
-    const ok = await store.act(async () => {
-      const typed = snippet.name.trim() || snippet.text.trim()
-      if (typed && !(snippet.name.trim() && snippet.text.trim())) throw new Error(t('The text block needs a name and a text'))
-      const saved = brand ? await put<Brand>(`/brands/${brand.id}`, { name, color }) : await send<Brand>('/brands', { name, color })
-      await put(`/brands/${brand?.id ?? saved.id}/slots`, { slots })
-      if (typed) await send('/snippets', { brand_id: brand?.id ?? saved.id, ...snippet })
-      await store.reload('brands')
-    }, t('Saved'))
-    if (ok) onClose()
-  }
-  const remove = async () => { if (confirm(t('Delete the brand {name}?', { name: brand!.name })) && (await store.act(() => del(`/brands/${brand!.id}`), t('Brand deleted')))) onClose() }
-  const addSnippet = (event: FormEvent) => {
+function PasswordSheet({ onClose }: { onClose: () => void }) {
+  const { act } = useStore()
+  const [value, setValue] = useState({ current: '', password: '' })
+  const save = async (event: FormEvent) => {
     event.preventDefault()
-    store.act(async () => { await send('/snippets', { brand_id: brand!.id, ...snippet }); await store.reload('brands'); setSnippet({ name: '', text: '' }) })
+    if (await act(() => send('/password', value), t('Password changed. Other devices are signed out.'))) onClose()
   }
   return (
-    <Sheet title={brand ? brand.name : t('New brand')} wide={860} onClose={onClose} footer={
-      <>
-        {brand && store.brands.length > 1 && <button className="btn quiet danger" style={{ marginRight: 'auto' }} onClick={remove}>{t('Delete')}</button>}
-        <button className="btn main-action" disabled={!name.trim()} onClick={save}>{t('Save')}</button>
-      </>
-    }>
-      <div className="row" style={{ alignItems: 'end' }}>
-        <div className="grow"><Field label={t('Name')}>{(id) => <input id={id} className="input" autoFocus={!brand} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}</Field></div>
-        <Field label={t('Color')}>{(id) => <input id={id} className="input" style={{ width: 62, padding: 4 }} type="color" value={color} onChange={(e) => setColor(e.target.value)} />}</Field>
-      </div>
-      <div className="stack">
-        <h3>{t('Posting times')}</h3>
-        <div className="row wrap">
-          <input className="input" style={{ width: 'auto' }} type="time" aria-label={t('Time')} value={time} onChange={(e) => e.target.value && setTime(e.target.value)} />
-          <button type="button" className="btn small" onClick={() => add([0, 1, 2, 3, 4, 5, 6])}>{t('Every day')}</button>
-          <button type="button" className="btn small" onClick={() => add([0, 1, 2, 3, 4])}>{t('Monday to Friday')}</button>
-          <button type="button" className="btn small" onClick={() => add([5, 6])}>{t('Weekend')}</button>
-        </div>
-        <div className="slots">
-          {WEEKDAYS.map((day, index) => (
-            <div key={day}>
-              <span className="label">{t(day)}</span>
-              {slots.filter((slot) => slot.weekday === index).map((slot) => <span key={slot.time} className="slot">{slot.time}<button type="button" className="btn quiet icon small" aria-label={t('Remove {day} {time}', { day: t(day), time: slot.time })} onClick={() => setSlots(slots.filter((other) => other !== slot))}><Icon name="close" size={14} /></button></span>)}
-              <button type="button" className="btn quiet small" aria-label={t('Add {time} on {day}', { time, day: t(day) })} onClick={() => add([index])}><Icon name="plus" size={14} />{time}</button>
-            </div>
-          ))}
-        </div>
-      </div>
-      {brand && (
-        <div className="stack">
-          <h3>{t('Text blocks')}</h3>
-          <p className="small muted">{t('Hashtags, links or a signature you need again and again. One click inserts them while writing.')}</p>
-          {brand.snippets.map((item) => <div key={item.id} className="row"><b>{item.name}</b><span className="grow clip muted">{item.text}</span><button type="button" className="btn quiet icon small" aria-label={t('Delete {name}', { name: item.name })} onClick={() => store.act(() => del(`/snippets/${item.id}`))}><Icon name="trash" size={16} /></button></div>)}
-          <form className="row wrap" onSubmit={addSnippet}>
-            <input className="input" style={{ width: 150 }} required maxLength={80} placeholder={t('Name')} aria-label={t('Name of the text block')} value={snippet.name} onChange={(e) => setSnippet({ ...snippet, name: e.target.value })} />
-            <input className="input grow" style={{ minWidth: 180 }} required placeholder="#streamer #live" aria-label={t('Text')} value={snippet.text} onChange={(e) => setSnippet({ ...snippet, text: e.target.value })} />
-            <button className="btn">{t('Add')}</button>
-          </form>
-        </div>
-      )}
+    <Sheet title={t('Change password')} onClose={onClose} footer={<button className="btn main-action" form="new-password">{t('Change password')}</button>}>
+      <form id="new-password" className="stack" onSubmit={save}>
+        <Field label={t('Current password')}>{(id) => <input id={id} className="input" type="password" autoFocus required autoComplete="current-password" value={value.current} onChange={(e) => setValue({ ...value, current: e.target.value })} />}</Field>
+        <Field label={t('New password')} help={t('At least 10 characters')}>{(id) => <input id={id} className="input" type="password" required minLength={10} autoComplete="new-password" value={value.password} onChange={(e) => setValue({ ...value, password: e.target.value })} />}</Field>
+      </form>
     </Sheet>
   )
 }
 
-function General({ save }: { save: (change: Partial<Settings>) => void }) {
+/** What belongs to the whole installation, for the owner alone. */
+function ThisCastwerk({ people, onProject }: { people?: Person[]; onProject: (id: number) => void }) {
   const store = useStore()
-  const [draft, setDraft] = useState(store.settings)
-  const set = (change: Partial<Settings>) => setDraft({ ...draft, ...change })
-  const zones = Intl.supportedValuesOf('timeZone')
-  const { pause: _pause, ...rest } = draft
-  const here = deviceZone()
-  const abroad = here && !sameClock(new Date(), here, draft.timezone)
+  const save = (change: Partial<Settings>, done = t('Saved')) => store.act(async () => { await put('/settings', change); await store.reload('settings', 'state', 'posts') }, done)
   return (
-    <form className="panel stack" onSubmit={(event) => { event.preventDefault(); save(rest) }}>
-      <h2>{t('Schedule and messages')}</h2>
-      <div className="side-by-side">
-        <Field label={t('Time zone')} help={abroad ? t('This device is set to {zone}', { zone: zoneName(here) }) : undefined}>{(id) => <select id={id} className="input" value={draft.timezone} onChange={(e) => set({ timezone: e.target.value })}>{!zones.includes(draft.timezone) && <option>{draft.timezone}</option>}{zones.map((zone) => <option key={zone}>{zone}</option>)}</select>}</Field>
-        <Field label={t('Publish late posts up to')} help={t('If the computer was off, older posts are marked as missed.')}>
-          {(id) => <select id={id} className="input" value={draft.grace_minutes} onChange={(e) => set({ grace_minutes: Number(e.target.value) })}>{[...new Set([15, 60, 180, 720, 1440, draft.grace_minutes])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value < 60 ? t('{count} minutes late', { count: value }) : value === 60 ? t('1 hour late') : t('{count} hours late', { count: decimal(value / 60) })}</option>)}</select>}
-        </Field>
-      </div>
-      <Field label={t('Message address')} help={t('Castwerk tells you when a post is ready for you or failed. Works with a Discord webhook, an ntfy topic such as https://ntfy.sh/your-secret-topic, or any address that takes a plain text message.')}>
-        {(id) => <input id={id} className="input" type="url" autoComplete="off" placeholder="https://" value={draft.notify_url} onChange={(e) => set({ notify_url: e.target.value })} />}
-      </Field>
-      <div className="side-by-side">
-        <Field label={t('Tell me')}>{(id) => <select id={id} className="input" value={draft.notify_on} onChange={(e) => set({ notify_on: e.target.value as Settings['notify_on'] })}><option value="problems">{t('When I am needed or something fails')}</option><option value="all">{t('About every post')}</option><option value="never">{t('Never')}</option></select>}</Field>
-        <Field label={t('Space for converted files')} help={t('The oldest are deleted first. Your originals stay.')}>{(id) => <select id={id} className="input" value={draft.cache_gb} onChange={(e) => set({ cache_gb: Number(e.target.value) })}>{[...new Set([5, 10, 20, 50, 100, draft.cache_gb])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value} GB</option>)}</select>}</Field>
-      </div>
-      <div className="row wrap"><button className="btn main-action">{t('Save')}</button>{store.settings.notify_url && <button type="button" className="btn" onClick={() => store.act(() => send('/settings/test-notification'), t('Test message sent'))}>{t('Send a test message')}</button>}</div>
-    </form>
+    <>
+      <div className="part"><h2>{t('This Castwerk')}</h2></div>
+      <section className="panel"><Switch label={t('Pause everything')} help={t('Nothing is published until you turn this off. Posts that become too old meanwhile are marked as missed.')} checked={store.settings.pause} onChange={(pause) => save({ pause }, pause ? t('Paused') : t('Running again'))} /></section>
+      {people && <People people={people} />}
+      <NewProject onDone={onProject} />
+      <General save={save} />
+      <section className="panel stack">
+        <h2>{t('Android phone')}</h2>
+        <p className="muted small">{t('Some stories can only be posted from an app. Castwerk uses a phone in your network, an emulator or BlueStacks for them. Turn on wireless debugging in the developer options of the phone. For BlueStacks on the same computer, turn on Android Debug Bridge and use host.docker.internal:5555. An account can also have a phone of its own, see “Phone” on its card.')}</p>
+        <PhoneForm />
+      </section>
+      <Backup />
+      <About shared={!!people && people.length > 1} />
+    </>
   )
 }
 
-const Phone = () => (
-  <section className="panel stack">
-    <h2>{t('Android phone')}</h2>
-    <p className="muted small">{t('Some stories can only be posted from an app. Castwerk uses a phone in your network, an emulator or BlueStacks for them. Turn on wireless debugging in the developer options of the phone. For BlueStacks on the same computer, turn on Android Debug Bridge and use host.docker.internal:5555. An account can also have a phone of its own, see “Phone” on its card.')}</p>
-    <PhoneForm />
-  </section>
-)
-
-function Appearance() {
-  const { act, settings } = useStore()
-  const [value, setValue] = useState(theme)
-  // Texts are fixed when they are drawn, so a new language needs a new page.
-  const speak = async (language: Settings['language']) => {
-    if (language !== settings.language && (await act(() => put('/settings', { language })))) location.reload()
-  }
-  return (
-    <section className="panel stack">
-      <div className="row wrap">
-        <div className="grow" style={{ minWidth: 180 }}><h2>{t('Appearance')}</h2><p className="small muted">{t('Remembered on this device')}</p></div>
-        <Segmented label={t('Appearance')} value={value} onChange={(next) => { setTheme(next); setValue(next) }} options={[['auto', t('Automatic')], ['light', t('Light')], ['dark', t('Dark')]]} />
-      </div>
-      <div className="row wrap">
-        <div className="grow" style={{ minWidth: 180 }}><h3>{t('Language')}</h3><p className="small muted">{t('Also for messages on your phone or in Discord')}</p></div>
-        <Segmented label={t('Language')} value={settings.language} onChange={speak} options={[['', t('Automatic')], ['en', 'English'], ['de', 'Deutsch']]} />
-      </div>
-    </section>
-  )
-}
-
-function Keys() {
-  const store = useStore()
-  const [keys, setKeys] = useState<ApiKey[]>([])
-  const [name, setName] = useState('')
-  const [fresh, setFresh] = useState('')
-  const load = useCallback(() => void get<ApiKey[]>('/keys').then(setKeys, () => {}), [])
-  useEffect(load, [load])
-  const add = (event: FormEvent) => {
+function NewProject({ onDone }: { onDone: (id: number) => void }) {
+  const { act, reload } = useStore()
+  const [draft, setDraft] = useState<{ name: string; color: string } | null>(null)
+  const save = async (event: FormEvent) => {
     event.preventDefault()
-    store.act(async () => { setFresh((await send<{ key: string }>('/keys', { name })).key); setName(''); load() })
+    let made: Brand | undefined
+    if (await act(async () => { made = await send<Brand>('/brands', draft); await reload('brands') }, t('Project added'))) {
+      setDraft(null)
+      onDone(made!.id)
+    }
   }
-  const remove = (key: ApiKey) => confirm(t('Delete the key {name}? Scripts that use it stop working.', { name: key.name })) && store.act(async () => { await del(`/keys/${key.id}`); load() }, t('Key deleted'))
-  const field = useRef<HTMLInputElement>(null)
-  // Without https there is no navigator.clipboard.
-  const byHand = () => {
-    field.current?.select()
-    if (document.execCommand('copy')) store.say(t('Copied'))
-    else store.say(t('This browser does not let Castwerk copy. The key is selected now, copy it by hand.'), true)
-  }
-  const copy = () => (navigator.clipboard ? navigator.clipboard.writeText(fresh).then(() => store.say(t('Copied')), byHand) : byHand())
   return (
     <section className="panel stack">
-      <h2>{t('API keys for scripts')}</h2>
-      <p className="muted small">{t('With a key, your own scripts can upload files, plan posts and read their status. A key cannot open accounts or change settings. docs/API.md in the project shows examples.')}</p>
-      {keys.map((key) => (
-        <div key={key.id} className="row">
-          <div className="grow"><b>{key.name}</b><div className="small muted">{key.scope === 'live' && `${t('Can only report that you are live.')} `}{key.used_at ? t('Ends with {ending}, last used {when}', { ending: key.ending, when: showMoment(key.used_at, store.settings.timezone) }) : t('Ends with {ending}, never used', { ending: key.ending })}</div></div>
-          <button className="btn small quiet danger" onClick={() => remove(key)}>{t('Delete')}</button>
-        </div>
-      ))}
-      <form className="row" onSubmit={add}>
-        <input className="input grow" required maxLength={80} aria-label={t('Name of the key')} placeholder={t('What is it for? For example: stream script')} value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn">{t('Create key')}</button>
-      </form>
-      {fresh && (
-        <Sheet title={t('Your new key')} onClose={() => setFresh('')} footer={<><button className="btn" onClick={copy}><Icon name="copy" size={17} />{t('Copy')}</button><button className="btn main-action" onClick={() => setFresh('')}>{t('I saved it')}</button></>}>
-          <p>{t('Copy it now. Castwerk stores only a fingerprint of it and cannot show it again.')}</p>
-          <input ref={field} className="input" readOnly aria-label={t('New key')} value={fresh} onFocus={(e) => e.target.select()} />
+      <div className="row wrap"><h2 className="grow">{t('Projects')}</h2><button className="btn small" onClick={() => setDraft({ name: '', color: '#2f7de1' })}><Icon name="plus" size={16} />{t('Add a project')}</button></div>
+      <p className="muted small">{t('A business, a channel, a client: every project has its own accounts, posts, posting times and messages.')}</p>
+      {draft && (
+        <Sheet title={t('New project')} onClose={() => setDraft(null)} footer={<button className="btn main-action" form="new-project" disabled={!draft.name.trim()}>{t('Save')}</button>}>
+          <form id="new-project" onSubmit={save}><NameAndColor fresh {...draft} onChange={(change) => setDraft({ ...draft, ...change })} /></form>
         </Sheet>
       )}
     </section>
   )
 }
 
-function Password() {
+function General({ save }: { save: (change: Partial<Settings>) => void }) {
   const store = useStore()
-  const [value, setValue] = useState({ current: '', password: '' })
-  const save = async (event: FormEvent) => {
-    event.preventDefault()
-    if (await store.act(() => send('/password', value), t('Password changed. Other devices are signed out.'))) setValue({ current: '', password: '' })
-  }
+  const [draft, setDraft] = useState(store.settings)
+  const { timezone, grace_minutes, cache_gb } = draft
+  const set = (change: Partial<Settings>) => setDraft({ ...draft, ...change })
+  const zones = Intl.supportedValuesOf('timeZone')
+  const here = deviceZone()
+  const abroad = here && !sameClock(new Date(), here, timezone)
   return (
-    <form className="panel stack" onSubmit={save}>
-      <h2>{t('Password of this web interface')}</h2>
-      <div className="side-by-side">
-        <Field label={t('Current password')}>{(id) => <input id={id} className="input" type="password" required autoComplete="current-password" value={value.current} onChange={(e) => setValue({ ...value, current: e.target.value })} />}</Field>
-        <Field label={t('New password')} help={t('At least 10 characters')}>{(id) => <input id={id} className="input" type="password" required minLength={10} autoComplete="new-password" value={value.password} onChange={(e) => setValue({ ...value, password: e.target.value })} />}</Field>
+    <form className="panel stack" onSubmit={(event) => { event.preventDefault(); save({ timezone, grace_minutes, cache_gb }) }}>
+      <h2>{t('Time and space')}</h2>
+      <div className="side-by-side" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))' }}>
+        <Field label={t('Time zone')} help={abroad ? t('This device is set to {zone}', { zone: zoneName(here) }) : undefined}>{(id) => <select id={id} className="input" value={timezone} onChange={(e) => set({ timezone: e.target.value })}>{!zones.includes(timezone) && <option>{timezone}</option>}{zones.map((zone) => <option key={zone}>{zone}</option>)}</select>}</Field>
+        <Field label={t('Publish late posts up to')} help={t('If the computer was off, older posts are marked as missed.')}>
+          {(id) => <select id={id} className="input" value={grace_minutes} onChange={(e) => set({ grace_minutes: Number(e.target.value) })}>{[...new Set([15, 60, 180, 720, 1440, grace_minutes])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value < 60 ? t('{count} minutes late', { count: value }) : value === 60 ? t('1 hour late') : t('{count} hours late', { count: decimal(value / 60) })}</option>)}</select>}
+        </Field>
+        <Field label={t('Space for converted files')} help={t('The oldest are deleted first. Your originals stay.')}>{(id) => <select id={id} className="input" value={cache_gb} onChange={(e) => set({ cache_gb: Number(e.target.value) })}>{[...new Set([5, 10, 20, 50, 100, cache_gb])].sort((a, b) => a - b).map((value) => <option key={value} value={value}>{value} GB</option>)}</select>}</Field>
       </div>
-      <button className="btn" style={{ justifySelf: 'start' }}>{t('Change password')}</button>
+      <button className="btn main-action" style={{ justifySelf: 'start' }}>{t('Save')}</button>
     </form>
   )
 }
 
-function About() {
+function About({ shared }: { shared: boolean }) {
   const { state } = useStore()
   const parts: [Text, boolean | null | undefined, Text, Text][] = [
     ['Browser', state.browser, 'Ready', 'Missing: accounts that need a browser will not work'],
@@ -257,6 +174,7 @@ function About() {
     ['Video conversion', state.ffmpeg, 'Ready', 'Missing'],
     ['Phone tools', state.adb, 'Ready', 'Missing'],
   ]
+  if (shared) parts.push(['Windows for managers', state.locked, 'Ready', 'Off: only an owner can open windows, because Castwerk does not run in its container'])
   return (
     <section className="panel stack">
       <h2>Castwerk {state.version}</h2>
