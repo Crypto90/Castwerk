@@ -109,7 +109,7 @@ function Messages({ brand }: { brand: Brand }) {
   const { act } = useStore()
   const path = `/brands/${brand.id}/settings`
   const [stored, setStored] = useState<BrandSettings>()
-  const [draft, setDraft] = useState<BrandSettings>({ notify_url: '', notify_on: 'problems' })
+  const [draft, setDraft] = useState<BrandSettings>({ notify_url: '', notify_on: 'problems', notify_by: '' })
   const take = (settings: BrandSettings) => { setStored(settings); setDraft(settings) }
   useEffect(() => void get<BrandSettings>(path).then(take, () => {}), [path])
   const save = (event: FormEvent) => {
@@ -125,7 +125,8 @@ function Messages({ brand }: { brand: Brand }) {
         <Field label={t('Message address')}>{(id) => <input id={id} className="input" type="url" autoComplete="off" placeholder="https://" value={draft.notify_url} onChange={(e) => setDraft({ ...draft, notify_url: e.target.value })} />}</Field>
         <Field label={t('Tell me')}>{(id) => <select id={id} className="input" value={draft.notify_on} onChange={(e) => setDraft({ ...draft, notify_on: e.target.value as BrandSettings['notify_on'] })}><option value="problems">{t('When I am needed or something fails')}</option><option value="all">{t('About every post')}</option><option value="never">{t('Never')}</option></select>}</Field>
       </div>
-      <div className="row wrap"><button className="btn main-action">{t('Save')}</button>{stored.notify_url && <button type="button" className="btn" onClick={() => act(() => send(`${path}/test`), t('Test message sent'))}>{t('Send a test message')}</button>}</div>
+      {stored.notify_by && <p className="small muted">{t('The messages go to an address that {name} has entered. If you enter another one, they go there instead.', { name: stored.notify_by })}</p>}
+      <div className="row wrap"><button className="btn main-action">{t('Save')}</button>{(stored.notify_url || stored.notify_by) && <button type="button" className="btn" onClick={() => act(() => send(`${path}/test`), t('Test message sent'))}>{t('Send a test message')}</button>}</div>
     </form>
   )
 }

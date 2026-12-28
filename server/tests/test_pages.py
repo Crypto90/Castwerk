@@ -8,6 +8,7 @@ import asyncio
 import json
 import secrets
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -241,7 +242,7 @@ async def test_details_for_all_accounts_leave_out_automatic(config, interface):
         await expect(page.get_by_text("A manager has set this post")).to_have_count(0)
         await page.get_by_role("button", name="Save as draft").click()
         await expect(page.get_by_role("dialog")).to_be_visible()
-        assert [row["options"] for row in at.db.all("SELECT options FROM targets ORDER BY account_id")] == [{"mode": "auto", "comment": "Hi"}, {"comment": "Hi"}]
+        assert [row["options"] for row in at.db.all("SELECT options FROM targets ORDER BY account_id")] == [{"comment": "Hi"}, {"comment": "Hi"}]
 
 
 async def test_an_editor_changes_a_post_that_a_manager_made_automatic(config, interface):
@@ -255,7 +256,7 @@ async def test_an_editor_changes_a_post_that_a_manager_made_automatic(config, in
         await expect(page.get_by_text("A manager has set this post to go out by itself on My x. If you save it, it waits there for a manager.")).to_be_visible()
         await page.get_by_role("button", name="Save as draft").click()
         await expect(page.get_by_role("dialog")).to_be_visible()
-        assert [row["options"] for row in at.db.all("SELECT options FROM targets ORDER BY account_id")] == [{"text": "Mine"}, {"mode": "auto"}]
+        assert [row["options"] for row in at.db.all("SELECT options FROM targets ORDER BY account_id")] == [{"text": "Mine"}, {}]  # the other one posts by itself anyway
         await page.goto(f"/#/compose/{number}")
         await expect(page.get_by_text("1 selected").or_(page.get_by_text("2 selected"))).to_be_visible()
         await expect(page.get_by_text("A manager has set this post")).to_have_count(0)
@@ -972,3 +973,19 @@ async def test_the_posts_of_a_deleted_project(config, interface):
         await expect(page.locator(".line")).to_have_count(1)
         await at.ask("DELETE", "/brands/2")
         await expect(page.locator(".line")).to_have_text(["DraftOf the stream"])
+
+
+async def test_a_post_that_still_counts_for_the_limits(config, interface):
+    """The server refuses this to an editor, so there is no button for it."""
+    async with office(config, interface, "Ellie", "Max") as at:
+        page = at.page
+        number = at.post((at.account("bluesky"), "post", "done", {}))
+        note = page.get_by_text("For 24 hours, only a manager can delete this post.")
+        for hours, name, free in ((1, "Ellie", False), (1, "Max", True), (25, "Ellie", True)):
+            at.db.run("UPDATE targets SET committed_at=?", clock.iso(clock.now() - timedelta(hours=hours)))
+            await at.be(name)
+            await page.goto(f"/#/post/{number}")
+            sheet = page.get_by_role("dialog")
+            await expect(sheet.get_by_role("button", name="Duplicate")).to_be_visible()
+            await expect(sheet.get_by_role("button", name="Delete")).to_have_count(int(free))
+            await expect(note).to_have_count(int(not free))

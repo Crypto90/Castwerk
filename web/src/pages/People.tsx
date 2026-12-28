@@ -117,7 +117,7 @@ function PersonSheet({ person, people, phone, onClose, onRenew, onAdded }: {
   }
   const remove = async () => {
     const question = person!.invited ? t('Remove {name}? The link stops working.', { name: person!.name })
-      : t('Remove {name}? They are signed out everywhere, and the keys they have made stop working, for example the script in OBS. Their posts stay.', { name: person!.name })
+      : t('Remove {name}? They are signed out everywhere, and the keys they have made stop working, for example the script in OBS. Messages no longer go to an address they have entered. Their posts stay.', { name: person!.name })
     if (confirm(question) && (await act(() => del(`/people/${person!.id}`), t('{name} is removed', { name: person!.name })))) onClose()
   }
   return (

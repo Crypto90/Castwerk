@@ -620,6 +620,7 @@ def _calm(database: Path, installation: str, made_at: str | None) -> None:
             return  # done before the interruption
         db.set_setting("installation", installation)  # so every browser forgets what it kept of the other state
         db.run("DELETE FROM sessions")
+        db.run("DELETE FROM settings WHERE key='given_password'")  # CASTWERK_PASSWORD is for the first owner again, as the page says
         db.set_setting("pause", True)
         db.run("UPDATE targets SET status=resume, resume='' WHERE status='running' AND resume<>''")  # only a rehearsal or a fill-in
         rows = db.all("SELECT id, status, committed_at FROM targets WHERE status='running' OR status='queued' AND due_at <= ?", now)

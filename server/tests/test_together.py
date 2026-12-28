@@ -777,3 +777,21 @@ async def test_no_link_for_a_password_that_the_container_sets(house, config):
     await expect(sheet.get_by_role("heading", name="Robin")).to_be_visible()
     assert house.problems == [f"POST /people/{house.user('Robin')['id']}/invite 409"]
     house.problems.clear()
+
+
+async def test_the_message_address_of_the_owner(house):
+    """Messages of other projects may go there too, so a manager only reads whose it is."""
+    sign_in(house.db)
+    house.db.of(1).set_setting("notify_url", "https://ntfy.example/of-the-owner")
+    page = await house.visit("Anna", MANAGER, "settings")
+    note = page.get_by_text("The messages go to an address that Owner has entered.")
+    await expect(note).to_be_visible()
+    field = page.get_by_label("Message address")
+    assert await field.input_value() == "" and "of-the-owner" not in await page.content()
+    form = page.locator("form", has=page.get_by_role("heading", name="Messages"))
+    await form.get_by_label("Tell me").select_option("all")
+    await button(form, "Save").click()
+    await expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    await expect(note).to_be_visible()
+    settings = house.db.of(1)
+    assert (settings.setting("notify_url"), settings.setting("notify_on")) == ("https://ntfy.example/of-the-owner", "all")

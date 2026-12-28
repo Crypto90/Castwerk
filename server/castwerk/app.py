@@ -14,7 +14,7 @@ import re
 import secrets
 import shutil
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocke
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
-from starlette.requests import ClientDisconnect
+from starlette.requests import ClientDisconnect, HTTPConnection
 
 from . import __version__, backup, checkup, clock, desktop, live
 from .browser import BrowserBusy, BrowserError, Browsers
@@ -37,13 +37,13 @@ from .keys import allowed as key_allowed
 from .language import CODES, HEADER, tr
 from .language import current as current_language
 from .media import IMAGE_TYPES, MB, MIMES, PHOTO_TYPES, MediaError, Pipeline, photo_to_jpeg, probe, thumbnail, upright
-from .people import EDITOR, MANAGER, MIN_PASSWORD, NOBODY, OPEN, Access, People, Person, require_access
+from .people import EDITOR, MANAGER, MIN_PASSWORD, NOBODY, OPEN, Access, People, Person, plain_name, require_access
 from .people import current as current_person
 from .phone import ADDRESS, Phone, PhoneError
 from .platforms import DRIVERS
 from .platforms.base import DriverError
-from .publisher import BRAND_SETTINGS, SETTINGS, Publisher, public_address
-from .vault import Sessions, Vault
+from .publisher import SETTINGS, Publisher, public_address
+from .vault import Sessions, Vault, check_password, hash_password
 
 LOG = logging.getLogger("castwerk")
 COOKIE = "castwerk_session"
@@ -56,6 +56,7 @@ NOT_LOCKED = "only the owner can open windows here, because this installation do
 
 # Every text has a limit, also because pydantic only looks for broken Unicode where it has something to check.
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+PersonName = Annotated[str, Field(max_length=80), AfterValidator(plain_name), Field(min_length=1)]
 Word = Annotated[str, Field(max_length=100)]
 
 
@@ -134,12 +135,12 @@ class JoinBody(BaseModel):
 
 
 class MeBody(BaseModel):
-    name: Name | None = None
+    name: PersonName | None = None
     language: Literal["", *CODES] | None = None  # empty: that of the browser
 
 
 class PersonBody(BaseModel):
-    name: Name
+    name: PersonName
     owner: bool = False
     projects: dict[int, Literal["manager", "editor"]] = Field(default={}, max_length=1000)
 
@@ -304,14 +305,23 @@ def create_app(config: Config | None = None) -> FastAPI:
     checks = checkup.Checkup(publisher)
     watchers = live.Watchers(db, bus, vault, publisher)
 
+    fixed_user = 0  # whose password is the one of CASTWERK_PASSWORD
     if config.password:
-        owner = people.first_owner()
-        if owner is None:
-            people.set_password(people.add("Owner", True, {}), config.password)
-        elif not people.knows(owner["id"], config.password):
-            people.set_password(owner["id"], config.password)
-            sessions.revoke_all(owner["id"])
-            db.run("DELETE FROM api_keys WHERE user_id=?", owner["id"])  # whoever knew the old password may have made one
+        # It belongs to the first owner. When that one is none any more, it must not become the password of the next one,
+        # who has one of their own: others know this one. Only a new one in the container is a way in for whoever is first then.
+        given = db.setting("given_password") or {}
+        if not given or not check_password(config.password, given["password"]):
+            owner = people.first_owner() or {"id": people.add("Owner", True, {})}
+            given = {"user": owner["id"], "password": hash_password(config.password)}
+            db.set_setting("given_password", given)
+        if db.one("SELECT id FROM users WHERE id=? AND owner=1", given["user"]):
+            fixed_user = given["user"]
+            if not people.knows(fixed_user, config.password):
+                people.set_password(fixed_user, config.password)
+                sessions.revoke_all(fixed_user)
+                db.run("DELETE FROM api_keys WHERE user_id=?", fixed_user)  # whoever knew the old password may have made one
+        else:
+            LOG.warning("CASTWERK_PASSWORD was given to somebody who is not an owner any more. Change it to give it to the first owner.")
     if not db.one("SELECT id FROM brands LIMIT 1"):
         db.insert("brands", name="My brand", created_at=clock.iso(clock.now()))
     if db.setting("installation") is None:
@@ -354,7 +364,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         await browsers.stop_all()
         db.close()
 
-    app = FastAPI(title="Castwerk", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, dependencies=[Depends(require_access)])
+    async def ask_again(connection: HTTPConnection) -> None:
+        """The body of a request may arrive long after its head. Whoever was removed in between must not get anything done."""
+        if connection.scope["type"] == "http" and connection.scope["path"].startswith("/api/"):
+            current_person.set(identify(connection) or NOBODY)
+
+    app = FastAPI(
+        title="Castwerk", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
+        dependencies=[Depends(ask_again), Depends(require_access)],
+    )
     app.state.db, app.state.publisher, app.state.browsers, app.state.vault, app.state.watchers = db, publisher, browsers, vault, watchers
 
     # ------------------------------------------------------------ access control
@@ -375,26 +393,27 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app.add_middleware(BodyLimit)
 
+    def identify(request: HTTPConnection) -> Person | None:
+        """Who is asking: a script with a key, or somebody who has signed in. None for a key that is not valid."""
+        key = bearer(request.headers.get("authorization"))
+        return keys.person(key) if key is not None else people.person(sessions.user(request.cookies.get(COOKIE))) or NOBODY
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.scope["path"]  # the one the router uses, unlike a URL that is put together from headers
         wanted = request.headers.get(HEADER, "")
         current_language.set(wanted if wanted in CODES else "en")
         if path.startswith("/api/"):
-            key = bearer(request.headers.get("authorization"))
-            person = NOBODY
-            if key is not None:  # a script: browsers never add this header by themselves
-                if (person := keys.person(key)) is None:
-                    return JSONResponse({"detail": tr("this API key is not valid")}, 401)
+            if (person := identify(request)) is None:
+                return JSONResponse({"detail": tr("this API key is not valid")}, 401)
+            if person.key_id is not None:  # a script: browsers never add this header by themselves
                 if path not in OPEN_PATHS and not key_allowed(request.method, path, person.scope):
                     return JSONResponse({"detail": tr("an API key cannot do this, use the web interface")}, 403)
             elif request.method not in ("GET", "HEAD") and request.headers.get("x-castwerk") != "1":
                 # A foreign website cannot send this header, so it cannot act in the user's name.
                 return JSONResponse({"detail": "missing X-Castwerk header"}, 403)
-            else:
-                person = people.person(sessions.user(request.cookies.get(COOKIE))) or NOBODY
-                if path not in OPEN_PATHS and person is NOBODY:
-                    return JSONResponse({"detail": tr("please sign in")}, 401)
+            elif path not in OPEN_PATHS and person is NOBODY:
+                return JSONResponse({"detail": tr("please sign in")}, 401)
             current_person.set(person)
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -410,9 +429,13 @@ def create_app(config: Config | None = None) -> FastAPI:
     def client(request: Request) -> str:
         """Who is asking, for the limit on wrong passwords. Behind a reverse proxy every request comes from the proxy, and
         a stranger with wrong passwords would lock out everybody. The last address in the header is the one the proxy added."""
+        address = request.client.host if request.client else "?"
         if config.secure_cookie and (forwarded := ",".join(request.headers.getlist("x-forwarded-for")).split(",")[-1].strip()):
-            return forwarded[:60]
-        return request.client.host if request.client else "?"
+            address = forwarded[:60]
+        with suppress(ValueError):
+            if (number := ipaddress.ip_address(address.split("%")[0])).version == 6 and not number.ipv4_mapped:
+                return str(ipaddress.ip_network((number, 64), strict=False))  # every connection has billions of these addresses
+        return address
 
     def set_cookie(response: Response, user_id: int) -> None:
         db.update("users", user_id, seen_at=clock.iso(clock.now()))
@@ -439,7 +462,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         person = current_person.get()
         signed_in = person is not NOBODY and person.key_id is None
         # Whoever is alone here signs in with a password only, and does not have to know that there are names.
-        answer: dict[str, Any] = {"setup": not people.exist(), "signed_in": signed_in, "language": person.language, "names": people.count() > 1}
+        names = people.count() > 1
+        only = person is NOBODY and not names and people.first_owner()  # the sign-in page already speaks their language
+        answer: dict[str, Any] = {"setup": not people.exist(), "signed_in": signed_in, "language": only["language"] if only else person.language, "names": names}
         if signed_in:
             answer |= {
                 "version": __version__, "browser": browsers.available(), "sandbox": browsers.sandboxed, "locked": browsers.locked,
@@ -473,14 +498,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         who = client(request)
         if not sessions.attempt(who):
             raise HTTPException(429, "too many attempts, wait five minutes")
-        user_id = people.sign_in(body.name, body.password)
-        if user_id is None:
-            raise HTTPException(401, "wrong name or password" if people.count() > 1 else "wrong password")
+        user = people.sign_in(body.name, body.password)
+        with db.transaction():
+            if user is None or not people.unchanged(user):
+                raise HTTPException(401, "wrong name or password" if people.count() > 1 else "wrong password")
+            set_cookie(response, user["id"])
         sessions.succeeded(who)
-        if people.person(user_id).owner:
+        if user["id"] == people.first_owner()["id"]:
             first_zone(body.timezone)
             db.set_setting("seen_language", current_language.get())  # for messages, as long as nobody has chosen one
-        set_cookie(response, user_id)
         return {"ok": True}
 
     @app.post("/api/logout")
@@ -492,7 +518,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/password")
     def change_password(body: NewPassword, request: Request, response: Response):
         who, person = client(request), current_person.get()
-        if config.password and person.id == people.first_owner()["id"]:
+        if person.id == fixed_user:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         if not sessions.attempt(who):
             raise HTTPException(429, "too many attempts, wait five minutes")
@@ -510,8 +536,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def edit_me(body: MeBody):
         person = current_person.get()
         if body.name is not None:
-            row = db.one("SELECT owner FROM users WHERE id=?", person.id)
-            people.change(person.id, body.name, bool(row["owner"]), person.roles)
+            people.rename(person.id, body.name)
         if body.language is not None:
             db.update("users", person.id, language=body.language)
         bus.send("people")
@@ -541,7 +566,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def invite_person(user_id: int):
         """A new link, for somebody who lost the first one or their password. Until it is used, the old password still works."""
         need("users", user_id)
-        if config.password and user_id == people.first_owner()["id"]:
+        if user_id == fixed_user:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
         token = people.invite(user_id)
         bus.send("people")
@@ -571,10 +596,13 @@ def create_app(config: Config | None = None) -> FastAPI:
             return {"name": row["name"], "ok": False}
         if len(body.password) < MIN_PASSWORD:
             raise HTTPException(422, "use at least 10 characters")
-        if config.password and row["id"] == people.first_owner()["id"]:
+        if row["id"] == fixed_user:
             raise HTTPException(409, "the password is set by CASTWERK_PASSWORD, change it there")
-        people.set_password(row["id"], body.password)
-        sessions.revoke_all(row["id"])  # whoever knew the old one
+        with db.transaction():
+            if people.invited(body.token) is None:  # somebody else was a moment faster with the same link
+                raise HTTPException(404, "this link does not work any more, ask for a new one")
+            people.set_password(row["id"], body.password)
+            sessions.revoke_all(row["id"])  # whoever knew the old one
         set_cookie(response, row["id"])
         bus.send("people")
         return {"name": row["name"], "ok": True}
@@ -655,13 +683,18 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/brands/{brand_id}/settings")
     def get_brand_settings(brand_id: int):
         need("brands", brand_id, MANAGER)
-        return {key: db.of(brand_id).setting(key, default) for key, default in BRAND_SETTINGS.items()}
+        address, by = publisher.address(brand_id), publisher.addressee(brand_id) or people.first_owner() or {"owner": 1, "name": ""}
+        # Messages of other projects may go to the same address of the owner, and whoever knows it can often read them all.
+        hidden = bool(address and by["owner"] and not current_person.get().owner)
+        return {"notify_url": "" if hidden else address, "notify_on": publisher.brand_setting(brand_id, "notify_on"), "notify_by": by["name"] if hidden else ""}
 
     @app.put("/api/brands/{brand_id}/settings")
     async def put_brand_settings(brand_id: int, body: BrandSettingsBody):
         need("brands", brand_id, MANAGER)
         values, person = body.model_dump(exclude_none=True), current_person.get()
-        if "notify_url" in values and values["notify_url"] != get_brand_settings(brand_id)["notify_url"]:
+        if values.get("notify_url") == get_brand_settings(brand_id)["notify_url"]:
+            del values["notify_url"]  # as it was shown
+        if "notify_url" in values:
             if values["notify_url"] and not person.owner and not await asyncio.to_thread(public_address, values["notify_url"]):
                 raise HTTPException(422, "only the owner can enter an address in the network at home")
             values |= {"notify_by": person.id, "notify_language": current_language.get()}  # whoever has entered the address reads the messages
@@ -673,7 +706,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/brands/{brand_id}/settings/test")
     async def test_notification(brand_id: int):
         need("brands", brand_id, MANAGER)
-        if not db.of(brand_id).setting("notify_url", ""):
+        if not publisher.address(brand_id):
             raise HTTPException(409, "enter an address first")
         if problem := await publisher.send(brand_id, "Castwerk can reach you. 🎉"):
             raise HTTPException(502, problem)
@@ -786,6 +819,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         missing = [o.label for o in platform.credentials if o.required and not body.secrets.get(o.key, "").strip()]
         if missing:
             raise HTTPException(422, f"missing: {', '.join(missing)}")
+        await own_server(body.secrets)
         account_id = db.insert(
             "accounts", brand_id=body.brand_id, platform=body.platform, label=body.label, options=without_phone(body.options),
             secrets=vault.seal({k: v.strip() for k, v in body.secrets.items() if v.strip()}), created_at=clock.iso(clock.now()),
@@ -798,6 +832,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         bus.send("accounts")
         return show_account(account)
 
+    async def own_server(secrets: dict) -> None:
+        """Some platforms run on a server of somebody's choice, and Castwerk shows what it answers."""
+        if secrets.get("server", "").strip() and not current_person.get().owner and not await asyncio.to_thread(public_address, secrets["server"]):
+            raise HTTPException(422, "only the owner can enter an address in the network at home")
+
     @app.patch("/api/accounts/{account_id}")
     async def edit_account(account_id: int, body: AccountPatch):
         account = need("accounts", account_id, MANAGER)
@@ -807,6 +846,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         if "options" in values:
             values["options"] = without_phone(values["options"], account["options"])
         changed = {k: v.strip() for k, v in (body.secrets or {}).items() if v.strip()}
+        await own_server(changed)
         if changed:
             try:
                 current = vault.open(account["secrets"])
@@ -947,7 +987,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/media")
     async def add_media(request: Request, name: str, brand: int | None = None):
         """The request body is the file itself, so it goes to disk once and never through memory as a whole."""
-        brand_id = access.default_brand(brand)
+        def home() -> int | None:
+            """An old key works for all projects. It does not say for which one this is, and members of the wrong one would see it."""
+            unknown = brand is None and current_person.get().owner and current_person.get().key_id and db.one("SELECT COUNT(*) AS n FROM brands")["n"] > 1
+            return None if unknown else access.default_brand(brand)
+
+        home()
         name = Path(name.replace("\\", "/")).name or "file"
         suffix = Path(name).suffix.lower()
         name = f"{Path(name).stem[:190]}{suffix}" if len(name) > 200 else name
@@ -975,6 +1020,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             if suffix in PHOTO_TYPES or suffix != ".gif" and suffix in IMAGE_TYPES and await asyncio.to_thread(upright, target):
                 size, digest = target.stat().st_size, hashlib.sha256(await asyncio.to_thread(target.read_bytes))
             info = await probe(target)
+            current_person.set(identify(request) or NOBODY)  # an upload can take hours, and somebody may be out of the project by now
+            brand_id = home()
             target = target.rename(config.media_dir / f"{token}{info['suffix']}")
             media_id = db.insert(
                 "media", name=name, file=target.name, kind=info["kind"], mime=MIMES[target.suffix], pages=info.get("pages", 0),
@@ -1070,7 +1117,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             return []
         marks = ",".join("?" * len(posts))
         grouped: dict[int, list[dict]] = {post["id"]: [] for post in posts}
+        mine = {row["id"] for row in db.all("SELECT id, brand_id FROM accounts") if current_person.get().may(row["brand_id"])}
         for target in db.all(f"SELECT * FROM targets WHERE post_id IN ({marks}) ORDER BY id", *grouped):
+            if target["account_id"] not in mine:  # it has moved to another project, and what happens there is not for everybody
+                target |= {"error": "", "hint": "", "url": "", "shot": ""}
             grouped[target["post_id"]].append({**target, "error": tr(target["error"]), "hint": tr(target["hint"])})
         names = {user["id"]: user["name"] for user in db.all("SELECT id, name FROM users")}
         for post in posts:
@@ -1111,6 +1161,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         files = [*body.media, *(number for target in body.targets for number in target.options.get("media") or [])]
         for number in dict.fromkeys(files):
             item = db.one("SELECT * FROM media WHERE id=?", number)  # one that was deleted is a problem of the post, see compose.py
+            if item is None and number > (db.one("SELECT seq FROM sqlite_sequence WHERE name='media'") or {"seq": 0})["seq"]:
+                raise HTTPException(404, "a file was deleted from the media library")  # it was never there, and the next upload would get this number
             if item and not access.sees_media(item):
                 raise HTTPException(404, "a file of this post belongs to another project, take it out")
         for target in body.targets:
@@ -1121,6 +1173,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 usual = account["options"].get("mode") or (kind.default_mode if kind else "") or (driver.platform.default_mode if driver else "")
                 if usual == "assist":  # it may cost the account, so it is not for everybody to decide
                     raise HTTPException(403, "only a manager of this project can let this account post by itself")
+                del target.options["mode"]  # it changes nothing now, but it would when a manager chooses otherwise for the account
 
     @app.get("/api/posts/{post_id}")
     def get_post(post_id: int):
@@ -1149,6 +1202,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         return results
 
     def plan(body: PostBody, post_id: int | None, request_key: str | None = None) -> dict:
+        if body.brand_id is None and post_id is not None:
+            body.brand_id = need("posts", post_id)["brand_id"]
         if body.brand_id is None and body.targets:
             body.brand_id = need("accounts", body.targets[0].account_id)["brand_id"]
         body.brand_id = access.default_brand(body.brand_id)
@@ -1227,7 +1282,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         person, request_key = current_person.get(), request.headers.get("idempotency-key", "").strip()[:200] or None
         if request_key:  # two scripts may choose the same one, for example the date
             request_key = f"{person.id}/{person.key_id or ''}/{request_key}"
-        if request_key and (made := db.one("SELECT id FROM posts WHERE request_key=?", request_key)):
+        # A key from before there were projects may repeat a request from before the update.
+        before = request.headers["idempotency-key"].strip()[:200] if request_key and person.key_id and person.owner else request_key
+        if request_key and (made := db.one("SELECT id FROM posts WHERE request_key IN (?, ?)", request_key, before)):
             return show_post(made["id"])
         return plan(body, None, request_key)
 
@@ -1276,7 +1333,10 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.delete("/api/posts/{post_id}")
     def delete_post(post_id: int):
-        need("posts", post_id)
+        post = need("posts", post_id)
+        fresh = db.one("SELECT id FROM targets WHERE post_id=? AND committed_at > ?", post_id, clock.iso(clock.now() - timedelta(hours=24)))
+        if fresh and not current_person.get().may(post["brand_id"], MANAGER):
+            raise HTTPException(403, "this post still counts for the limits of its account. For 24 hours, only a manager of this project can delete it")
         with db.transaction():  # this runs in a worker thread, the publisher must not start the post in between
             if db.one("SELECT id FROM targets WHERE post_id=? AND status='running'", post_id):
                 raise HTTPException(409, "this post is being published right now")

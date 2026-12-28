@@ -16,6 +16,7 @@ from castwerk.db import Database
 from castwerk.events import Bus
 from castwerk.live import Watcher
 from castwerk.media import MIMES, MediaRule, Pipeline, probe
+from castwerk.phone import Phone, PhoneError
 from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import (
     Driver,
@@ -1200,3 +1201,12 @@ async def test_what_is_filled_in_gives_way_to_the_next(station, monkeypatch, on_
     assert shots == {first: "", second: "" if on_a_phone else "x.jpg", third: "x.jpg"}
     assert "let Castwerk fill it in" in station.target(first)["hint"] and station.target(again)["status"] == "waiting"
 
+
+def test_the_address_of_the_phone_stays_with_its_owner(station):
+    """Everybody in the project reads what went wrong."""
+    account = station.account()
+    station.db.set_setting("phone_address", "192.168.1.20:5555")
+    station.publisher.phone = Phone(station.config, station.db)
+    for error in (PhoneError("ConnectError: device 192.168.1.20:5555 not online"), KeyError("192.168.1.20:5555")):
+        message, _ = station.publisher.explain("x", station.db.one("SELECT * FROM accounts WHERE id=?", account), error)
+        assert "192.168" not in message and "phone" in message

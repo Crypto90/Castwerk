@@ -237,6 +237,12 @@ class Publisher:
         if self.browsers.in_use(target["account_id"]):
             self._hold(target, "Waits until the window of this account is closed.")
             return
+        if self._foreign(target["id"]):
+            self._finish(
+                target["id"], "failed", error="The account of this post belongs to another project now",
+                hint="Somebody who is in both projects can open the post and move it to the project of the account.",
+            )
+            return
         driver = DRIVERS.get(target["platform"])
         if driver is None:
             self._finish(target["id"], "failed", error=f"{target['platform']} is not supported any more")
@@ -259,6 +265,14 @@ class Publisher:
             self._changed(target["id"])
             return
         self._launch(target["id"], target["account_id"], "auto")
+
+    def _foreign(self, target_id: int) -> bool:
+        """The account has moved to another project, or whoever wrote this post was taken out of the one it is in."""
+        return self.db.one(
+            "SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id JOIN accounts a ON a.id=t.account_id WHERE t.id=? AND a.brand_id<>p.brand_id"
+            " AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.created_by AND (u.owner=1 OR EXISTS"
+            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=a.brand_id)))", target_id,
+        ) is not None
 
     def _pace(self, target: dict, platform, options: dict, now: datetime) -> datetime | None:
         """When this account may post next, or None for right now."""
@@ -571,7 +585,9 @@ class Publisher:
                 "Enter a new key in the settings of this account, then try again." if by_key
                 else "Open the account, finish what the page asks for, then try again."
             )
-        return message, hint
+        # Everybody in the project reads this, and the phone stands in the network of the owner.
+        phone = self.phone.of(account["id"]).address if self.phone else ""
+        return message.replace(phone, "phone") if phone else message, hint
 
     def _failed(self, target_id: int, account: dict, error: Exception, mode: str, before: str, attempts: int) -> None:
         shot = getattr(error, "shot", "")
@@ -606,7 +622,7 @@ class Publisher:
 
     def tell(self, brand_id: int, text: str) -> None:
         """Something about a project that is not about one post."""
-        if self.brand_setting(brand_id, "notify_url") and self.brand_setting(brand_id, "notify_on") != "never":
+        if self.address(brand_id) and self.brand_setting(brand_id, "notify_on") != "never":
             self._send(brand_id, text)
 
     def _send(self, brand_id: int, text: str) -> None:
@@ -617,21 +633,27 @@ class Publisher:
 
     async def send(self, brand_id: int, text: str) -> str:
         """Returns an error or ''. Who has entered the address decides again whether it may be one at home: its name can point there meanwhile."""
-        address, by = self.brand_setting(brand_id, "notify_url"), self._addressee(brand_id)
+        address, by = self.address(brand_id), self.addressee(brand_id)
         if by is not None and not by["owner"] and not await asyncio.to_thread(public_address, address):
             return "only the owner can enter an address in the network at home"
         return await send_notification(address, tr(text, self.language(brand_id)))
 
-    def _addressee(self, brand_id: int) -> dict | None:
+    def addressee(self, brand_id: int) -> dict | None:
         """Whoever has entered the address of this project. None when it is from before there were people."""
         number = self.db.of(brand_id).setting("notify_by")
-        return number and (self.db.one("SELECT owner, language FROM users WHERE id=?", number) or {"owner": 0, "language": ""})
+        return number and (self.db.one("SELECT id, name, owner, language FROM users WHERE id=?", number) or {"id": 0, "name": "", "owner": 0, "language": ""})
+
+    def address(self, brand_id: int) -> str:
+        """Where the messages of a project go. Nowhere, when whoever has entered the address does not manage the project any more."""
+        by = self.addressee(brand_id)
+        still = by is None or by["owner"] or self.db.one("SELECT 1 FROM members WHERE user_id=? AND brand_id=? AND role='manager'", by["id"], brand_id)
+        return self.brand_setting(brand_id, "notify_url") if still else ""
 
     def language(self, brand_id: int) -> str:
         """For everything that nobody has asked for right now: that of whoever has entered the address, or of the owner."""
         owner = self.db.one("SELECT language FROM users WHERE owner=1 ORDER BY password='', id LIMIT 1")
         return (
-            (self._addressee(brand_id) or {}).get("language") or self.db.of(brand_id).setting("notify_language")
+            (self.addressee(brand_id) or {}).get("language") or self.db.of(brand_id).setting("notify_language")
             or (owner["language"] if owner else "") or self.db.setting("seen_language", "en")
         )
 
@@ -641,17 +663,20 @@ class Publisher:
         except RuntimeError:
             return
         row = self.db.one(
-            "SELECT p.brand_id, p.title, p.text, a.label, a.platform FROM targets t JOIN posts p ON p.id=t.post_id"
+            "SELECT p.brand_id, p.title, p.text, a.label, a.platform, a.brand_id AS home FROM targets t JOIN posts p ON p.id=t.post_id"
             " JOIN accounts a ON a.id=t.account_id WHERE t.id=?", target_id,
         )
         wanted = self.brand_setting(row["brand_id"], "notify_on")
-        if not self.brand_setting(row["brand_id"], "notify_url") or wanted == "never" or (wanted == "problems" and status == "done"):
+        if not self.address(row["brand_id"]) or wanted == "never" or (wanted == "problems" and status == "done"):
             return
         name = ((row["title"] or row["text"]).strip() or "Post").splitlines()[0][:80]
         words = {
             "done": "is online", "waiting": "waits for you: Castwerk fills it in, you press the button", "failed": "failed",
             "uncertain": "needs a look: it may be online", "missed": "was missed",
         }
+        by = self.addressee(row["brand_id"])
+        if row["home"] != row["brand_id"] and by is not None and not by["owner"]:  # the account has moved, and is not their business any more
+            row["label"], error = "another project", ""
         text = f"{name} → {row['label']} ({row['platform']}) {words.get(status, status)}"
         text += f"\n{error}" if error else f"\n{url}" if url else ""
         self._send(row["brand_id"], text)
@@ -660,7 +685,7 @@ class Publisher:
 def public_address(address: str) -> bool:
     """Whether an address is on the internet. Whoever is not the owner must not send anything into their network."""
     try:
-        found = socket.getaddrinfo(urlsplit(address).hostname or "", None)
+        found = socket.getaddrinfo(urlsplit(address if "://" in address else f"https://{address.rsplit('@', 1)[-1]}").hostname or "", None)
     except (OSError, ValueError):
         return False
     return bool(found) and all(ipaddress.ip_address(entry[4][0].split("%")[0]).is_global for entry in found)

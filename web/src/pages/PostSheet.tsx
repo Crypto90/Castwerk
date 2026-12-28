@@ -30,6 +30,8 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
     let copy: Post | undefined
     if (await store.act(async () => { copy = await send<Post>(`/posts/${id}/duplicate`); await store.reload('posts') }, t('Copied as a draft'))) go(`compose/${copy!.id}`)
   }
+  // It counts for the limits of its account, and those are not for an editor to get around.
+  const counts = !store.may(post.brand_id, 'manager') && post.targets.some((target) => target.committed_at && Date.now() - Date.parse(target.committed_at) < 86_400_000)
   const remove = async () => {
     if (confirm(started ? t('Remove this post from Castwerk? What is already online stays online.') : t('Delete this post?')) && (await store.act(() => del(`/posts/${id}`), t('Post deleted')))) {
       forget(id)
@@ -41,13 +43,14 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
       title={post.state === 'live' ? t('When you go live') : post.scheduled_at ? showMoment(post.scheduled_at, store.settings.timezone) : t('Draft')} wide={760} onClose={onClose}
       footer={
         <>
-          <button className="btn quiet danger" style={{ ...FOOT, marginRight: 'auto' }} onClick={remove}>{t('Delete')}</button>
+          {!counts && <button className="btn quiet danger" style={{ ...FOOT, marginRight: 'auto' }} onClick={remove}>{t('Delete')}</button>}
           <button className="btn" style={FOOT} onClick={duplicate}><Icon name="copy" size={17} />{t('Duplicate')}</button>
           {!started && <a className="btn main-action" style={FOOT} href={`#/compose/${id}`}>{t('Edit')}</a>}
         </>
       }
     >
       <div className="stack">
+        {counts && <p className="small muted">{t('For 24 hours, only a manager can delete this post. Until then it counts for the limits of its account.')}</p>}
         {post.title && <h3>{post.title}</h3>}
         {post.text && <p className="pre">{post.text}</p>}
         {post.link && <a href={post.link} target="_blank" rel="noreferrer">{post.link}</a>}

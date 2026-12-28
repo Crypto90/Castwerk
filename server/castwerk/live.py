@@ -128,7 +128,7 @@ def left_open(post: dict, options: dict, has_title: bool) -> list[str]:
 class Twitch:
     """The connection to the official interface. All of it is free."""
 
-    def __init__(self, store: BrandSettings, vault: Vault) -> None:
+    def __init__(self, store: BrandSettings | Database, vault: Vault) -> None:
         self.store, self.vault = store, vault
         self._lock = asyncio.Lock()
         self._checked, self._failed = 0.0, 0
@@ -151,6 +151,10 @@ class Twitch:
         if self.account.get("user_id") != account["user_id"]:
             raise TwitchError("Twitch is not connected any more")
         self._store(account)
+
+    def renew(self, account: dict) -> None:
+        self._store(account)
+        self.error, self._failed, self._checked = "", 0, 0.0
 
     def forget(self) -> None:
         self._store({})
@@ -264,16 +268,21 @@ def _headers(account: dict) -> dict:
 class Watcher:
     """The stream of one project."""
 
-    def __init__(self, db: Database, bus: Bus, vault: Vault, publisher, brand_id: int) -> None:
+    def __init__(self, db: Database, bus: Bus, vault: Vault, publisher, brand_id: int, shared: Twitch | None = None) -> None:
         self.db, self.bus, self.publisher, self.brand_id = db, bus, publisher, brand_id
         self.store = db.of(brand_id)
-        self.twitch = Twitch(self.store, vault)
+        self._own, self._shared = Twitch(self.store, vault), shared
         self.code: dict = {}  # shown to the user while they connect Twitch
         self._connecting: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._told = False  # that Twitch has to be connected again
         self._shown: dict = {}  # what an open page knows
         self._silent = 0  # how often Twitch gave no answer, one after the other
+
+    @property
+    def twitch(self) -> Twitch:
+        """Before there were projects, one connection was for all brands. They share it until one of them connects another channel."""
+        return self._shared if self._shared and self.store.setting("twitch_shared") else self._own
 
     # ------------------------------------------------------------ what is known
 
@@ -576,18 +585,36 @@ class Watcher:
         client_id = client_id.strip() or CLIENT_ID
         if not re.fullmatch(r"[a-z0-9]{20,50}", client_id):
             raise TwitchError("this is not a client ID of Twitch")
-        code = await self.twitch.begin(client_id)
+        code = await self._own.begin(client_id)
         self.code = {"code": code.get("user_code", ""), "url": code.get("verification_uri", ""), "error": ""}
         self._connecting = asyncio.create_task(self._finish(client_id, secret.strip(), code))
 
     async def _finish(self, client_id: str, secret: str, code: dict) -> None:
         try:
-            done = await self.twitch.finish(client_id, secret, code)
+            done = await self._own.finish(client_id, secret, code)
+            if done and (shared := self.twitch) is not self._own:
+                account = self._own.account
+                if shared.account.get("user_id") == account["user_id"]:  # the same channel once more, for all who share it
+                    shared.renew(account)
+                    self._own.forget()
+                else:
+                    self._leave()
             self.code = {} if done else {"code": "", "url": "", "error": "the code has expired, start again"}
         except TwitchError as error:
             self.code = {"code": "", "url": "", "error": str(error)}
         self._wake.set()
         self.bus.send("live")
+
+    def disconnect(self) -> None:
+        self.cancel()
+        self._own.forget()
+        self._leave()
+
+    def _leave(self) -> None:
+        """This project goes on without the connection that it shares with others. The last one ends it."""
+        self.store.set_setting("twitch_shared", False)
+        if self._shared and not self.db.one("SELECT 1 FROM brand_settings WHERE key='twitch_shared' AND value='true'"):
+            self._shared.forget()
 
     def cancel(self) -> None:
         if self._connecting:
@@ -616,11 +643,12 @@ class Watchers:
     def __init__(self, db: Database, bus: Bus, vault: Vault, publisher) -> None:
         self.db, self.bus, self.vault, self.publisher = db, bus, vault, publisher
         self.keys = ApiKeys(db)
+        self._shared = Twitch(db, vault)
         self._all: dict[int, Watcher] = {}
         self._running: dict[int, asyncio.Task] = {}
 
     def of(self, brand_id: int) -> Watcher:
-        return self._all.setdefault(brand_id, Watcher(self.db, self.bus, self.vault, self.publisher, brand_id))
+        return self._all.setdefault(brand_id, Watcher(self.db, self.bus, self.vault, self.publisher, brand_id, self._shared))
 
     async def run(self) -> None:
         try:
@@ -726,6 +754,9 @@ def routes(watchers: Watchers, access: Access) -> APIRouter:
         words = {} if person.scope == "live" else {key: value for key, value in body.model_dump(include=set(HOLES)).items() if value}
         news = False
         for watcher in about:
+            waiting = watcher.db.all("SELECT t.id FROM targets t JOIN posts p ON p.id=t.post_id WHERE p.status='live' AND p.brand_id=?", watcher.brand_id)
+            if words and not all(access.sees_target(target["id"]) for target in waiting):
+                words = {}  # an account may have moved to another project, and these would be published there
             if body.state == "stopped":
                 watcher.stopped(body.at)
             else:
@@ -759,8 +790,7 @@ def routes(watchers: Watchers, access: Access) -> APIRouter:
     @router.delete("/api/live/twitch")
     async def disconnect(brand: int | None = None):
         watcher = of(brand, MANAGER)
-        watcher.cancel()
-        watcher.twitch.forget()
+        watcher.disconnect()
         watcher.bus.send("live")
         return shown(watcher)
 

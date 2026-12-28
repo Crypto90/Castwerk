@@ -33,6 +33,7 @@ class Twitch:
         self.access, self.refresh, self.number = "a0", "r0", 0
         self.pending, self.secret, self.broken, self.dead = 1, "", 0, False
         self.calls: list[str] = []
+        self.user = "77"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.url.host in ("id.twitch.tv", "api.twitch.tv")
@@ -60,7 +61,7 @@ class Twitch:
         if request.headers["authorization"].split()[1] != self.access:
             return self.no(401, "Invalid OAuth token")
         if path == "/oauth2/validate":
-            return httpx.Response(200, json={"client_id": APP, "login": "mia", "user_id": "77", "scopes": [], "expires_in": 14000})
+            return httpx.Response(200, json={"client_id": APP, "login": "mia", "user_id": self.user, "scopes": [], "expires_in": 14000})
         assert path == "/helix/streams" and request.headers["client-id"] == APP and request.url.params["user_id"] == "77"
         return httpx.Response(200, json={"data": [self.live] if self.live else [], "pagination": {}})
 
@@ -851,3 +852,75 @@ async def test_send_now_leaves_out_accounts_of_other_projects(office):
     assert [bool(row["live_at"]) for row in db.all("SELECT live_at FROM posts WHERE status='live' ORDER BY id")] == [True, False, False]
     db.run("UPDATE posts SET live_at=''")
     assert (await office.ask("owner", "POST", "/api/live/now", {"posts": posts[:2]})).json() == {"posts": 2}
+
+
+@pytest.fixture
+def three(desk, twitch):
+    """Three projects from before there were projects. They had one connection to Twitch, and each has a post that waits for the stream."""
+    desk.accounts = [desk.account]
+    for name in ("Second", "Third"):
+        brand = desk.db.insert("brands", name=name, created_at="now")
+        desk.accounts.append(desk.db.insert("accounts", brand_id=brand, platform="discord", label=name, status="connected", created_at="now"))
+    for brand, account in enumerate(desk.accounts, start=1):
+        post = desk.db.insert("posts", brand_id=brand, text=f"{brand}: {{title}}", status="live", on_live="always", timezone="UTC", created_at="now", updated_at="now")
+        desk.db.insert("targets", post_id=post, account_id=account, post_type="message", options={})
+        desk.db.of(brand).set_setting("twitch_shared", True)
+    desk.tell = lambda _brand, text: desk.told.append(text)
+    desk.watchers = Watchers(desk.db, Bus(), desk.vault, desk)
+
+    async def pass_time(minutes: float) -> None:
+        for _ in range(int(minutes)):
+            desk.time += timedelta(minutes=1)
+            for brand in (1, 2, 3):
+                await desk.watchers.of(brand).look()
+
+    desk.all = pass_time
+    return desk
+
+
+async def linked(watcher) -> None:
+    await watcher.connect(APP, "")
+    await watcher._connecting
+
+
+async def test_one_connection_for_all_projects_from_before(three, twitch):
+    watchers = three.watchers
+    own = Watcher(three.db, Bus(), three.vault, three, 1)
+    await linked(own)
+    three.db.set_setting("twitch", three.db.of(1).setting("twitch"))
+    three.db.run("DELETE FROM brand_settings WHERE key='twitch'")
+    assert all(watchers.of(brand).public()["twitch"]["connected"] for brand in (1, 2, 3))
+    twitch.access = "another"  # the one from the start is not valid any more
+    twitch.go("s1", three.time)
+    await three.all(5)
+    assert sorted(sent["text"] for sent in three.out) == ["1: Winter special", "2: Winter special", "3: Winter special"]
+    assert watchers.of(1).twitch.account["refresh"] == twitch.refresh  # renewed once for all, because the way to it works only once
+    watchers.of(1).disconnect()
+    assert [watchers.of(brand).public()["twitch"]["connected"] for brand in (1, 2, 3)] == [False, True, True]
+    await linked(watchers.of(2))  # the same channel once more
+    assert three.db.of(2).setting("twitch_shared") and watchers.of(3).twitch.account["refresh"] == twitch.refresh
+    before = watchers.of(3).twitch.account
+    twitch.user = "88"
+    await linked(watchers.of(2))  # another one
+    assert not three.db.of(2).setting("twitch_shared") and watchers.of(3).twitch.account == before and watchers.of(2).twitch.account["user_id"] == "88"
+    watchers.of(3).disconnect()
+    assert three.vault.open(three.db.setting("twitch")) == {} and watchers.of(2).public()["twitch"]["connected"]
+
+
+async def test_words_do_not_reach_an_account_of_another_project(office):
+    """An editor may say how the stream is called. Where the account of a waiting post has moved to another project, that would be published there."""
+    db = office.db
+    db.of(1).set_setting("live_delay", 0)
+    post = db.insert("posts", brand_id=1, text="Live {title}", status="live", on_live="always", timezone="UTC", created_by=1, created_at="now", updated_at="now")
+    db.insert("targets", post_id=post, account_id=office.other, post_type="post", options={})
+    watcher = office.client.app.state.watchers.of(1)
+    for who, text in (("editor", "Live"), ("owner", "Live Winter special")):
+        db.run("DELETE FROM posts WHERE id>?", post)
+        watcher.store.set_setting("live_memory", {})
+        db.run("UPDATE posts SET live_at=''")
+        assert (await office.ask(who, "POST", "/api/live", {"state": "started", "title": "Winter special"})).json() == {"new": True}
+        async with asyncio.timeout(5):
+            while (newest := db.one("SELECT text FROM posts ORDER BY id DESC LIMIT 1")["text"]) == "Live {title}":
+                await asyncio.sleep(0.02)
+                await watcher.look()
+        assert newest == text

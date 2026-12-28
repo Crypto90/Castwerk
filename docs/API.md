@@ -124,7 +124,7 @@ that for one post, the account settings change it for good. Read the risk note o
 | | |
 |---|---|
 | `GET /api/platforms`, `/api/brands`, `/api/accounts` | what you can post, and where. Projects are called `brand` in the API. |
-| `GET /api/media?limit=…&before=…`, `?ids=1,2`, `POST /api/media?name=…`, `DELETE /api/media/{id}` | files, the newest first, up to 500 at a time. `before` is the last `id` you have. With a key for all projects, `brand=2` says which one a file belongs to. |
+| `GET /api/media?limit=…&before=…`, `?ids=1,2`, `POST /api/media?name=…`, `DELETE /api/media/{id}` | files, the newest first, up to 500 at a time. `before` is the last `id` you have. With a key for all projects, `brand=2` says which one a file belongs to. Without it, only owners and the projects that use the file see it. |
 | `POST /api/check` | same body as a post: lists problems without saving anything |
 | `POST /api/live` | your stream has started or stopped, see above. The key inside the script for OBS can do this and nothing else. |
 | `GET /api/posts?start=…&end=…&status=…`, `POST /api/posts` | list, create. `status` is one `state`, times are written like `scheduled_at`. The list holds every post that is not over yet and the last 500 that are, or the newest ones up to a `limit` of your choice. |

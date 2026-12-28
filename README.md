@@ -144,7 +144,8 @@ Under **Settings, People**, invite somebody and choose for every project what th
 | **Manager** of a project | yes | yes | no |
 | **Owner** | yes, everywhere | yes, everywhere | people, projects, phones, backups, pause |
 
-Nobody sees anything of a project they are not in. Every post shows who wrote it. When you remove somebody, their open pages and the API keys they made stop working at once.
+Nobody sees anything of a project they are not in. Every post shows who wrote it. When you remove somebody, their open pages and the API keys they made stop working at once,
+and messages no longer go to an address they have entered.
 What you should know before you invite somebody:
 
 * The link has to open on their device, so first make Castwerk reachable (see below). For people outside your home, a private network such as Tailscale is the best way.
@@ -152,6 +153,9 @@ What you should know before you invite somebody:
 * These windows run on your computer and in your network. Castwerk keeps them away from its own files, but a manager can open other pages in your home network, such as the one of your router.
   Only make somebody a manager whom you would also give the password of your Wi-Fi.
 * Whoever runs the computer can reach every account on it, whatever the settings say. Separate companies should each run a Castwerk of their own.
+
+Coming from version 0.1, you are the owner and your brands are projects now. They go on sharing your connection to Twitch until one of them connects another channel.
+If you have several, pictures and videos that no post uses belong to none of them, and only owners see them.
 
 ### Stories through a phone
 
@@ -205,7 +209,7 @@ docker compose run --rm --entrypoint /opt/venv/bin/python -v "$PWD":/backup cast
 ```
 
 Forgot your password? An owner can make a new link for you under **Settings, People**. If you are the only owner, set `CASTWERK_PASSWORD` in the container, for example in `compose.yaml` under `environment`.
-It becomes the password of the first owner. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device of this owner and deletes their API keys.
+It becomes the password of the first owner and stays theirs, also when somebody else is the first owner later: then change it to give it to that one. Take one with at least 10 characters, or Castwerk makes no backups with it. This also signs out every device of this owner and deletes their API keys.
 
 ## For developers
 

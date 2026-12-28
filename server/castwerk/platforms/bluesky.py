@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..media import IMAGE_TYPES, MB, MediaError, MediaRule, probe, thumbnail
-from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, left_out
+from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, ask, left_out
 from .x import split_thread
 
 HOME = "https://bsky.social"
@@ -191,7 +191,7 @@ class Session:
 
 async def _ask(client: httpx.AsyncClient, method: str, address: str, **more) -> httpx.Response:
     try:
-        return await client.request(method, address, **more)
+        return await ask(client, method, address, **more)
     except (httpx.HTTPError, httpx.InvalidURL) as error:
         raise DriverError(f"{urlsplit(address).hostname} cannot be reached ({type(error).__name__})") from error
 
@@ -478,7 +478,7 @@ async def _create(session: Session, record: dict) -> dict:
     place = {"repo": session.did, "collection": POST, "rkey": _new_key()}
     reply = None
     try:
-        reply = await session.client.post(f"{session.server}/xrpc/com.atproto.repo.createRecord", json={**place, "record": record}, headers=session.headers)
+        reply = await ask(session.client, "POST", f"{session.server}/xrpc/com.atproto.repo.createRecord", json={**place, "record": record}, headers=session.headers)
     except (httpx.ConnectError, httpx.ConnectTimeout) as error:
         raise DriverError("Bluesky cannot be reached") from error
     except httpx.HTTPError:

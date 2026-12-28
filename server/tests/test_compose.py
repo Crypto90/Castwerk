@@ -1,5 +1,7 @@
 """The check in the editor, against the real platforms: nobody should learn about a missing field at 3 a.m."""
 
+import time
+
 import pytest
 
 from castwerk.compose import check_target
@@ -146,3 +148,18 @@ def test_a_poll_with_a_question_of_its_own_is_not_empty(check):
 
 def test_a_poll_takes_no_files(check):
     assert "takes no media" in check("discord", "poll", {"answers": ["a", "b"]}, files=["photo"], text="Friday?")
+
+
+@pytest.mark.parametrize("key", DRIVERS)
+def test_no_text_takes_long(config, key):
+    """The check runs with every pause while somebody types, and everybody else waits meanwhile. Some patterns need minutes for a
+    text that somebody has made for this."""
+    db, platform = Database(config.db_path), DRIVERS[key].platform
+    account = {"id": 1, "platform": key, "label": "L", "options": {}, "status": "connected", "brand_id": 1, "secrets": ""}
+    for unit in ("\n", " ", "\n ", "\n---\n", "\n--", "http://", "@a.", "#"):
+        for kind in platform.types:
+            text = "x\n" + unit * (50_000 // len(unit)) + "x"
+            start = time.perf_counter()
+            check_target(db, {"text": text, "title": "t", "link": "https://a.example", "media": [], "brand_id": 1}, account, kind.key, {})
+            assert time.perf_counter() - start < 1, (kind.key, unit)
+    db.close()

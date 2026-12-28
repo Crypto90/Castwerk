@@ -9,7 +9,7 @@ from contextlib import ExitStack
 import httpx
 
 from ..media import MB, MediaRule
-from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, left_out
+from .base import Driver, DriverError, File, Job, NeedsLogin, Option, Platform, PostType, Rejected, Result, answers, answers_of, ask, left_out
 
 WEBHOOK = re.compile(r"^https://(?:\w+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/(\d+)/([\w-]+)$")
 TEXT_LIMIT = 2000
@@ -82,7 +82,7 @@ def _address(secrets: dict) -> str:
 
 async def _webhook(client: httpx.AsyncClient, address: str) -> dict:
     try:
-        reply = await client.get(address)
+        reply = await ask(client, "GET", address)
     except httpx.HTTPError as error:
         raise DriverError("Discord cannot be reached") from error
     if reply.status_code in (401, 404):
@@ -128,7 +128,7 @@ async def _send(client: httpx.AsyncClient, address: str, params: dict, message: 
         uploads = {f"files[{number}]": (file.path.name, stack.enter_context(file.path.open("rb"))) for number, file in enumerate(files)}
         body = {"data": {"payload_json": json.dumps(message)}, "files": uploads} if files else {"json": message}
         try:
-            reply = await client.post(address, params={"wait": "true", **params}, **body)
+            reply = await ask(client, "POST", address, params={"wait": "true", **params}, **body)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             raise DriverError("Discord cannot be reached") from error
         except httpx.HTTPError as error:

@@ -441,8 +441,9 @@ async def test_settings(client):
     await refused(client.put("/api/settings", json={"timezone": "Mars/Base"}), 422, "unknown time zone")
     assert await ok(client.get("/api/settings")) == changed
     address = "/api/brands/1/settings"
-    assert await ok(client.get(address)) == {"notify_url": "", "notify_on": "problems"}
-    assert await ok(client.put(address, json={"notify_url": "https://ntfy.example/x"})) == {"notify_url": "https://ntfy.example/x", "notify_on": "problems"}
+    assert await ok(client.get(address)) == {"notify_url": "", "notify_on": "problems", "notify_by": ""}
+    entered = {"notify_url": "https://ntfy.example/x", "notify_on": "problems", "notify_by": ""}
+    assert await ok(client.put(address, json={"notify_url": entered["notify_url"]})) == entered
     await refused(client.put(address, json={"notify_url": "file:///etc/passwd"}), 422)
     second = (await ok(client.post("/api/brands", json={"name": "Second"})))["id"]
     assert (await ok(client.get(f"/api/brands/{second}/settings")))["notify_url"] == ""  # every project has its own

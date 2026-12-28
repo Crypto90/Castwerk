@@ -2,8 +2,10 @@
 """Who may do what. The table below has a row for every address of the API: whoever adds one has to say for whom it is."""
 
 import asyncio
+import dataclasses
 import json
 import sqlite3
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -18,6 +20,8 @@ from castwerk.app import COOKIE
 from castwerk.db import Database
 from castwerk.keys import ApiKeys
 from castwerk.people import MEMBERS, OPEN, People
+from castwerk.phone import PhoneError
+from castwerk.platforms import DRIVERS
 from castwerk.publisher import public_address
 
 pytest_plugins = ()
@@ -468,12 +472,13 @@ def test_an_older_installation_keeps_everything(tmp_path):
     [owner] = db.all("SELECT * FROM users")
     assert (owner["id"], owner["password"], owner["owner"], owner["language"]) == (1, "salt:hash", 1, "de")
     assert db.one("SELECT user_id FROM sessions")["user_id"] == 1 and db.one("SELECT user_id, brand_id FROM api_keys") == {"user_id": 1, "brand_id": None}
-    assert [row["brand_id"] for row in db.all("SELECT brand_id FROM media ORDER BY id")] == [2, 2, 1]
+    assert [row["brand_id"] for row in db.all("SELECT brand_id FROM media ORDER BY id")] == [2, 2, None]
     for brand in (1, 2):
         settings = db.of(brand)
         assert (settings.setting("notify_url"), settings.setting("live_delay")) == ("https://ntfy.example/x", 5)
         assert settings.setting("live_memory")["fired"] == "2026-01-01T00:00:00Z"
-    assert db.of(1).setting("twitch") is None and db.of(2).setting("twitch") == "sealed"  # where a post waits for the stream
+    assert db.setting("twitch") == "sealed" and all(db.of(brand).setting("twitch_shared") and db.of(brand).setting("twitch") is None for brand in (1, 2))
+    assert db.one("SELECT created_by FROM posts")["created_by"] == 1
     assert db.setting("password") is None and db.setting("timezone") == "UTC"
     # Some tables were copied on the way. Everything that belongs to them is still there, and still belongs to them.
     assert db.all("PRAGMA foreign_key_check") == [] and db.one("PRAGMA foreign_keys")["foreign_keys"] == 1
@@ -594,10 +599,346 @@ async def test_messages_follow_whoever_has_entered_the_address(office, monkeypat
     await ok(office.ask("manager", "PUT", path, {"notify_url": "https://ntfy.example/x", "notify_on": "all"}))  # the same address is no news
     assert len(sent) == 2
     await ok(office.ask("owner", "PUT", path, {"notify_url": "http://10.0.0.1/x"}))
-    await ok(office.ask("manager", "PUT", path, {"notify_url": "http://10.0.0.1/x", "notify_on": "problems"}))  # nor the one of the owner
+    shown = await ok(office.ask("manager", "GET", path))
+    assert shown == {"notify_url": "", "notify_on": "all", "notify_by": "Owner"}  # other projects may use the same one
+    assert await ok(office.ask("manager", "PUT", path, {**shown, "notify_on": "problems"})) == {**shown, "notify_on": "problems"}  # and it stays
     await ok(office.ask("manager", "POST", f"{path}/test", {}))
     assert sent[-1][0] == "http://10.0.0.1/x"
-    office.db.of(1).set_setting("notify_by", 2)
-    office.db.run("DELETE FROM users WHERE id=2")
-    home.add("10.0.0.1")
-    await refused(office.ask("owner", "POST", f"{path}/test", {}), 502, "network at home")  # nobody vouches for it any more
+
+
+@pytest.mark.parametrize("change", ["remove", "take the project", "make an editor", "make an owner"])
+async def test_messages_stop_with_the_manager_who_has_entered_the_address(office, monkeypatch, change):
+    """It is their own address, and what it hears of the project is none of their business any more."""
+    sent = []
+
+    async def send(address, text):
+        sent.append(text)
+        return ""
+
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda *_: [(0, 0, 0, "", ("93.184.215.14", 0))])
+    path, publisher = "/api/brands/1/settings", office.client.publisher
+    await ok(office.ask("manager", "PUT", path, {"notify_url": "https://ntfy.example/x", "notify_on": "all"}))
+    publisher.tell(1, "before")
+    if change == "remove":
+        await ok(office.ask("owner", "DELETE", "/api/people/2"))
+    else:
+        projects = {"1": "editor"} if change == "make an editor" else {}
+        await ok(office.ask("owner", "PUT", "/api/people/2", {"name": "Manager", "owner": change == "make an owner", "projects": projects}))
+    publisher.tell(1, "after")
+    publisher._notify_soon(office.target_id, "done", "", "")
+    await asyncio.sleep(0.05)
+    shown = (await ok(office.ask("owner", "GET", path)))["notify_url"]
+    if change == "make an owner":
+        assert len(sent) == 3 and shown
+    else:
+        assert sent == ["before"] and shown == ""  # so the owner sees that there is none
+        await refused(office.ask("owner", "POST", f"{path}/test", {}), 409, "enter an address first")
+
+
+@asynccontextmanager
+async def held_back(app, method: str, path: str, sent: bytes, headers: dict[str, str]):
+    """A request whose last byte does not arrive until the block ends. `answer` is there afterwards."""
+    async with listening(app) as port:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        lines = {"Host": f"127.0.0.1:{port}", "Content-Length": str(len(sent)), "X-Castwerk": "1", "Connection": "close", **headers}
+        writer.write(f"{method} {path} HTTP/1.1\r\n{''.join(f'{name}: {value}\r\n' for name, value in lines.items())}\r\n".encode() + sent[:-1])
+        await writer.drain()
+        await asyncio.sleep(0.2)
+        held = SimpleNamespace(answer=0)
+        yield held
+        writer.write(sent[-1:])
+        held.answer = int((await asyncio.wait_for(reader.read(), 10)).split()[1])
+        writer.close()
+
+
+@pytest.mark.parametrize(("who", "method", "path", "sent"), [
+    ("editor", "POST", "/api/posts", {"text": "late", "brand_id": 1}), ("manager", "POST", "/api/keys", {"name": "late", "brand_id": 1}),
+    ("second", "POST", "/api/people", {"name": "Ghost", "owner": True}), ("editor", "POST", "/api/media?name=a.jpg&brand=1", None),
+])
+@pytest.mark.parametrize("change", ["removed", "no project"])
+async def test_a_request_that_was_held_back(office, monkeypatch, who, method, path, sent, change):
+    """It begins while somebody still may, and its last byte comes after they were removed."""
+    async def probe(_path):
+        return {"suffix": ".jpg", "kind": "image", "width": 1, "height": 1, "duration": 0, "has_audio": False}
+
+    monkeypatch.setattr("castwerk.app.probe", probe)
+    monkeypatch.setattr("castwerk.app.upright", lambda _path: False)
+    office.cookies["second"] = sign_in(office.db, "Second owner", True)
+    number = {"manager": 2, "editor": 3, "second": 6}[who]
+    count = f"SELECT {' + '.join(f'(SELECT COUNT(*) FROM {table})' for table in ('posts', 'api_keys', 'media'))} + (SELECT COUNT(*) FROM users WHERE name='Ghost') AS n"
+    before = office.db.one(count)["n"]
+    body, kind = (b"picture", "application/octet-stream") if sent is None else (json.dumps(sent).encode(), "application/json")
+    async with held_back(office.client.app, method, path, body, {"Cookie": f"{COOKIE}={office.cookies[who]}", "Content-Type": kind}) as held:
+        People(office.db).remove(number) if change == "removed" else People(office.db).change(number, "Somebody", False, {})
+    assert held.answer in (401, 403, 404) and office.db.one(count)["n"] == before
+    assert sorted(file.name for file in office.client.config.media_dir.iterdir()) == ["a.jpg"]
+
+
+async def test_a_new_name_brings_no_role_back(office, monkeypatch):
+    """The owner takes the project away while the request is on its way."""
+    real = People._free
+
+    def meanwhile(self, name, user_id=0):
+        if name == "New name":
+            office.db.run("DELETE FROM members WHERE user_id=2")
+        real(self, name, user_id)
+
+    monkeypatch.setattr(People, "_free", meanwhile)
+    await ok(office.ask("manager", "PUT", "/api/me", {"name": "New name"}))
+    assert (await office.ask("manager", "GET", "/api/state")).json()["me"]["projects"] == {}
+
+
+async def test_a_key_is_worth_what_its_maker_is(office):
+    """Also one that was made in the very moment in which they lost the role."""
+    ones = (1, 1, True), (2, 1, True), (3, 1, False), (4, 1, False), (4, office.second, True), (4, None, False), (1, None, True), (None, None, False)
+    for user, brand, works in ones:
+        _, token = ApiKeys(office.db).create("k", brand, user)
+        reply = await office.client.get("/api/posts", headers={"Authorization": f"Bearer {token}"})
+        assert reply.status_code == (200 if works else 401), (user, brand)
+
+
+async def test_a_sign_in_with_the_old_password(office, monkeypatch):
+    """It has read the old password, and while it compares it, somebody chooses a new one to keep them out."""
+    real = people_module.check_password
+
+    def slow(given, stored):
+        found = real(given, stored)
+        if given == PASSWORD:
+            office.db.run("UPDATE users SET password='x:y' WHERE id=1")
+        return found
+
+    monkeypatch.setattr(people_module, "check_password", slow)
+    before = office.db.one("SELECT COUNT(*) AS n FROM sessions")["n"]
+    await refused(office.ask("nobody", "POST", "/api/login", {"name": "Owner", "password": PASSWORD}), 401, "wrong name")
+    assert office.db.one("SELECT COUNT(*) AS n FROM sessions")["n"] == before
+
+
+async def test_two_people_with_the_same_link(office):
+    token = (await office.ask("owner", "POST", "/api/people/3/invite", {})).json()["token"]
+    replies = await asyncio.gather(*(office.client.post("/api/join", json={"token": token, "password": f"password {n} of somebody"}) for n in range(3)))
+    assert sorted(reply.status_code for reply in replies) == [200, 404, 404]
+
+
+async def test_names_that_look_the_same(office):
+    """Written in another way, or with something that nobody can see."""
+    jose = (await office.ask("owner", "POST", "/api/people", {"name": "Jose\u0301 \u200b"})).json()
+    assert office.db.one("SELECT name FROM users WHERE id=?", jose["id"])["name"] == "Jos\u00e9"
+    await ok(office.ask("nobody", "POST", "/api/join", {"token": jose["token"], "password": PASSWORD}))
+    await ok(office.ask("nobody", "POST", "/api/login", {"name": "JOSE\u0301", "password": PASSWORD}))
+    for name in ("Jos\u00e9", "owner\u200c", "\uff2fwner", " Owner  ", "MANAGER"):
+        await refused(office.ask("owner", "POST", "/api/people", {"name": name}), 409, "somebody with this name")
+        await refused(office.ask("editor", "PUT", "/api/me", {"name": name}), 409, "somebody with this name")
+    for name in ("\u200b", " ", "", "x" * 81):
+        assert (await office.ask("editor", "PUT", "/api/me", {"name": name})).status_code == 422, repr(name)
+
+
+async def test_the_password_from_outside_does_not_move_on(config, fake):
+    """Others know it. The next owner has a password of their own, and must not get this one without a word."""
+    config.password = "from the outside"
+    async with running(config) as client:
+        await ok(client.post("/api/login", json={"password": "from the outside"}))
+        token = (await ok(client.post("/api/people", json={"name": "Ben", "owner": True})))["token"]
+        await ok(client.post("/api/join", json={"token": token, "password": PASSWORD}))
+        await ok(client.put("/api/people/1", json={"name": "First", "projects": {"1": "editor"}}))
+        await ok(client.post("/api/password", json={"current": PASSWORD, "password": "another password"}))
+    async with running(config) as client:
+        await refused(client.post("/api/login", json={"name": "Ben", "password": "from the outside"}), 401, "wrong name")
+        await ok(client.post("/api/login", json={"name": "Ben", "password": "another password"}))
+    config.password = "Ben has forgotten his"
+    for _ in range(2):  # with a new one, whoever is the first owner now gets in, also after every restart
+        async with running(config) as client:
+            await ok(client.post("/api/login", json={"name": "Ben", "password": "Ben has forgotten his"}))
+            await ok(client.post("/api/login", json={"name": "First", "password": "from the outside"}))
+
+
+@pytest.mark.parametrize(("addresses", "blocked"), [
+    ([f"2001:db8:1:2::{n:x}" for n in range(1, 13)], True), ([f"2001:db8:1:{n:x}::1" for n in range(1, 13)], False),
+    (["203.0.113.7"] * 12, True), ([f"203.0.113.{n}" for n in range(1, 13)], False), ([f"::ffff:203.0.113.{n}" for n in range(1, 13)], False),
+])
+async def test_an_ipv6_network_counts_as_one(client, config, monkeypatch, addresses, blocked):
+    monkeypatch.setattr(people_module, "check_password", lambda *_: False)
+    config.secure_cookie = True
+    client.cookies.clear()
+    codes = [(await client.post("/api/login", json={"password": "x"}, headers={"X-Forwarded-For": address})).status_code for address in addresses]
+    assert (429 in codes) == blocked
+
+
+async def test_file_numbers_that_do_not_exist_yet(office):
+    """The next upload would get this number, and whoever has named it before would see the file."""
+    mine = {"text": "x", "action": "draft", "brand_id": office.second, "targets": [{"account_id": office.other, "post_type": "post"}]}
+    after = office.media_id + 1
+    for part in ({"media": [after]}, *({"targets": [{**mine["targets"][0], "options": {"media": [number]}}]} for number in (after, float(after)))):
+        for path in ("/api/posts", "/api/check"):
+            assert (await office.ask("stranger", "POST", path, {**mine, **part})).status_code in (404, 422), (path, part)
+    gone = office.db.insert("media", name="b", file="b", kind="image", mime="image/jpeg", size=1, sha256="", brand_id=office.second, created_at="now")
+    office.db.run("DELETE FROM media WHERE id=?", gone)
+    assert (await office.ask("stranger", "POST", "/api/posts", {**mine, "media": [gone]})).status_code == 200  # a draft with a file that was deleted
+
+
+async def test_a_post_stays_in_its_project(office):
+    """A script that only sends a new text says nothing about the project."""
+    both = sign_in(office.db, "Both", False, {1: "editor", office.second: "editor"})
+    office.cookies["both"] = both
+    draft = (await office.ask("both", "POST", "/api/posts", {"text": "internal", "brand_id": office.second})).json()
+    changed = await ok(office.ask("both", "PUT", f"/api/posts/{draft['id']}", {"text": "still internal"}))
+    assert changed["brand_id"] == office.second
+
+
+async def test_an_editor_does_not_get_around_the_limits(office):
+    """A post that went out a moment ago counts for them. Without it, the next one would go out at once."""
+    office.db.update("targets", office.target_id, status="done", committed_at=at(hours=-1))
+    await refused(office.ask("editor", "DELETE", "/api/posts/{post_id}"), 403, "only a manager of this project")
+    office.db.update("targets", office.target_id, committed_at=at(hours=-25))
+    copy = (await office.ask("editor", "POST", "/api/posts/{post_id}/duplicate", {})).json()["id"]
+    assert (await office.ask("editor", "DELETE", f"/api/posts/{copy}")).status_code == 200
+    assert (await office.ask("editor", "DELETE", "/api/posts/{post_id}")).status_code == 200
+
+
+async def test_a_mode_that_means_nothing_yet(office):
+    """The account posts by itself. When a manager changes that later, a post of an editor must not know better."""
+    office.db.update("accounts", office.account_id, options={"mode": "auto"})
+    post = body(office.account_id, action="draft")
+    post["targets"][0]["options"] = {"mode": "auto"}
+    for who, options in (("editor", {}), ("manager", {"mode": "auto"})):
+        assert (await office.ask(who, "POST", "/api/posts", post)).json()["targets"][0]["options"] == options
+
+
+async def test_what_happens_at_an_account_that_has_moved(office):
+    """The old project keeps its posts, but reads nothing more about the account."""
+    news = {"error": "this account was warned", "hint": "look at it", "url": "https://secret.example", "shot": SHOT}
+    office.db.update("targets", office.target_id, status="failed", **news)
+    office.db.update("accounts", office.account_id, brand_id=office.second)
+    for who, seen in (("owner", True), ("editor", False)):
+        for path in ("/api/posts/{post_id}", "/api/posts"):
+            found = (await office.ask(who, "GET", path)).json()
+            [target] = (found[0] if isinstance(found, list) else found)["targets"]
+            assert {key: target[key] for key in news} == (news if seen else dict.fromkeys(news, "")), (who, path)
+
+
+@pytest.mark.parametrize(("author", "goes_out"), [(1, True), (2, False), (3, False), (4, True), (None, False)])
+async def test_a_planned_post_after_its_account_has_moved(office, monkeypatch, author, goes_out):
+    """It only goes out when whoever wrote it may still post to this account."""
+    publisher, launched = office.client.publisher, []
+    monkeypatch.setattr(publisher, "_launch", lambda *what: launched.append(what))
+    office.db.update("accounts", office.account_id, options={"mode": "auto"})
+    office.db.update("targets", office.target_id, due_at=at(minutes=-1))
+    office.db.update("posts", office.post_id, created_by=author)
+    office.db.update("accounts", office.account_id, brand_id=office.second)
+    publisher.tick()
+    target = office.db.one("SELECT * FROM targets WHERE id=?", office.target_id)
+    assert bool(launched) == goes_out and (target["status"] == "failed" and "another project now" in target["error"]) != goes_out
+
+
+async def test_a_message_about_an_account_that_has_moved(office, monkeypatch):
+    sent = []
+
+    async def send(_address, text):
+        sent.append(text)
+        return ""
+
+    monkeypatch.setattr("castwerk.publisher.send_notification", send)
+    monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda *_: [(0, 0, 0, "", ("93.184.215.14", 0))])
+    await ok(office.ask("manager", "PUT", "/api/brands/1/settings", {"notify_url": "https://ntfy.example/x", "notify_on": "all"}))
+    office.db.update("accounts", office.account_id, brand_id=office.second, label="Secret client")
+    office.client.publisher._notify_soon(office.target_id, "failed", "", "what the page says")
+    await ok(office.ask("owner", "PUT", "/api/brands/1/settings", {"notify_url": "https://ntfy.example/owner"}))
+    office.client.publisher._notify_soon(office.target_id, "failed", "", "what the page says")
+    await asyncio.sleep(0.05)
+    assert "Secret client" not in sent[0] and "what the page" not in sent[0] and "another project" in sent[0]
+    assert "Secret client" in sent[1] and "what the page says" in sent[1]
+
+
+async def test_only_the_owner_connects_a_server_at_home(office, monkeypatch):
+    """Castwerk asks it, and shows what it answers."""
+    known = {"social.example": "93.184.215.14"}
+    monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda host, *_: [(0, 0, 0, "", (known.get(host, "10.0.0.5"), 0))])
+    new = {"brand_id": 1, "platform": "mastodon", "label": "M"}
+    path = "/api/accounts"
+    asked = []
+
+    async def verify(secrets, _options):
+        asked.append(secrets["server"])
+        return "@me"
+
+    monkeypatch.setitem(DRIVERS, "mastodon", dataclasses.replace(DRIVERS["mastodon"], verify=verify))
+    for server in ("http://10.0.0.5", "https://router.local", "@me@10.0.0.5"):
+        await refused(office.ask("manager", "POST", path, {**new, "secrets": {"server": server, "token": "t"}}), 422, "network at home")
+    made = await ok(office.ask("manager", "POST", path, {**new, "secrets": {"server": "@me@social.example", "token": "t"}}))
+    await refused(office.ask("manager", "PATCH", f"{path}/{made['id']}", {"secrets": {"server": "http://10.0.0.5"}}), 422, "network at home")
+    await ok(office.ask("manager", "PATCH", f"{path}/{made['id']}", {"secrets": {"token": "another"}}))
+    await ok(office.ask("owner", "PATCH", f"{path}/{made['id']}", {"secrets": {"server": "http://10.0.0.5"}}))
+    assert asked == ["@me@social.example", "@me@social.example", "http://10.0.0.5"]
+
+
+# ---------------------------------------------------------------- after the update from 0.1
+
+
+async def test_the_address_from_before_belongs_to_the_owner(office, monkeypatch):
+    """There was one for everything, so whoever reads it there reads the messages of all projects."""
+    office.db.of(1).set_setting("notify_url", "https://ntfy.example/secret-topic")
+    path = "/api/brands/1/settings"
+    assert (await ok(office.ask("owner", "GET", path)))["notify_url"] == "https://ntfy.example/secret-topic"
+    assert await ok(office.ask("manager", "GET", path)) == {"notify_url": "", "notify_on": "problems", "notify_by": "Owner"}
+    monkeypatch.setattr("castwerk.publisher.socket.getaddrinfo", lambda *_: [(0, 0, 0, "", ("93.184.215.14", 0))])
+    await ok(office.ask("manager", "PUT", path, {"notify_url": "https://ntfy.example/mine", "notify_on": "all"}))
+    assert (await ok(office.ask("manager", "GET", path)))["notify_url"] == "https://ntfy.example/mine"
+
+
+async def test_a_request_from_before_the_update_is_not_posted_again(office):
+    """The script has the same key as before, and sends the same Idempotency-Key once more."""
+    office.db.insert("api_keys", name="old", token_hash=ApiKeys._hash("cwk_old"), ending="x", user_id=1, created_at="now")
+    office.db.update("posts", office.post_id, request_key="stream-2027-01-15")
+    _, new = ApiKeys(office.db).create("new", 1, 1)
+    for token, same in (("cwk_old", True), (new, False)):
+        for _ in range(2):
+            made = await ok(office.client.post(
+                "/api/posts", json=body(office.account_id, action="draft"), headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "stream-2027-01-15"},
+            ))
+            assert (made["id"] == office.post_id) == same
+    assert office.db.one("SELECT COUNT(*) AS n FROM posts")["n"] == 2
+
+
+async def test_a_file_of_a_script_that_knows_no_projects(office, monkeypatch):
+    """With several projects nobody knows for which one it is, and members of the wrong one would see it."""
+    async def probe(_path):
+        return {"suffix": ".jpg", "kind": "image", "width": 1, "height": 1, "duration": 0, "has_audio": False}
+
+    monkeypatch.setattr("castwerk.app.probe", probe)
+    monkeypatch.setattr("castwerk.app.upright", lambda _path: False)
+    office.db.insert("api_keys", name="old", token_hash=ApiKeys._hash("cwk_old"), ending="x", user_id=1, created_at="now")
+    _, new = ApiKeys(office.db).create("new", office.second, 1)
+    for token, brand, home in (("cwk_old", "", None), ("cwk_old", "&brand=1", 1), ("cwk_old", f"&brand={office.second}", office.second), (new, "", office.second)):
+        made = await ok(office.client.post(f"/api/media?name=a.jpg{brand}", content=b"x", headers={"Authorization": f"Bearer {token}"}))
+        assert made["brand_id"] == home
+    office.db.run("UPDATE accounts SET brand_id=1")
+    office.db.run("DELETE FROM brands WHERE id=?", office.second)
+    assert (await ok(office.client.post("/api/media?name=a.jpg", content=b"x", headers={"Authorization": "Bearer cwk_old"})))["brand_id"] == 1
+
+
+async def test_the_language_of_somebody_who_is_alone(client):
+    """The page for signing in already speaks it. With several people nobody knows who is coming."""
+    await ok(client.put("/api/me", json={"language": "de"}))
+    client.cookies.clear()
+    assert (await client.get("/api/state")).json()["language"] == "de"
+    sign_in(client.db, "Second", True)
+    assert (await client.get("/api/state")).json()["language"] == ""
+
+
+async def test_the_messages_keep_the_language_of_the_first_owner(office):
+    sign_in(office.db, "Second", True)
+    office.db.set_setting("seen_language", "de")
+    for name, seen in (("Second", "de"), ("Editor", "de"), ("Owner", "en")):
+        await ok(office.ask("nobody", "POST", "/api/login", {"name": name, "password": PASSWORD}, headers={"X-Castwerk-Language": "en"}))
+        assert office.client.publisher.language(1) == seen
+
+
+async def test_a_phone_that_the_project_may_not_use(office):
+    """It is connected, so “no phone is connected yet” would send the owner to the wrong place."""
+    phone = office.client.publisher.phone.of(office.account_id)
+    with pytest.raises(PhoneError, match="no phone is connected"):
+        await phone.connect()
+    office.db.set_setting("phone_address", "192.168.1.20:5555")
+    with pytest.raises(PhoneError, match="may not use the phone") as error:
+        await phone.connect()
+    assert "the owner has to allow it" in error.value.hint

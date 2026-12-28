@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import unicodedata
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -73,6 +74,17 @@ class Person:
 
     def may(self, brand_id: int | None, role: str = EDITOR) -> bool:
         return self.owner or RANK.get(self.roles.get(brand_id, ""), 0) >= RANK[role]
+
+
+def plain_name(name: str) -> str:
+    """Written in one way only, and without characters that nobody can see. Otherwise two people could look the same, and
+    somebody could not sign in with a name that looks right on their screen."""
+    shown = "".join(sign for sign in unicodedata.normalize("NFKC", name) if unicodedata.category(sign) not in ("Cc", "Cf", "Zl", "Zp"))
+    return " ".join(shown.split())
+
+
+def _same(one: str, other: str) -> bool:
+    return plain_name(one).casefold() == plain_name(other).casefold()
 
 
 NOBODY = Person()
@@ -212,14 +224,16 @@ class People:
 
     # ------------------------------------------------------------ signing in
 
-    def sign_in(self, name: str, password: str) -> int | None:
-        """The number of the user, or None. It takes as long for a name that does not exist."""
+    def sign_in(self, name: str, password: str) -> dict | None:
+        """The row of the user, or None. It takes as long for a name that does not exist."""
         users = self.db.all("SELECT * FROM users WHERE password<>'' ORDER BY id")
         # As long as somebody is alone here, nobody has to know that there are names.
-        row = next((user for user in users if user["name"].casefold() == name.strip().casefold()), None) if name.strip() or len(users) != 1 else users[0]
-        if not check_password(password, row["password"] if row else self._decoy) or row is None:
-            return None
-        return row["id"]
+        row = next((user for user in users if _same(user["name"], name)), None) if name.strip() or len(users) != 1 else users[0]
+        return row if check_password(password, row["password"] if row else self._decoy) else None
+
+    def unchanged(self, row: dict) -> bool:
+        """Comparing a password takes a moment, and in this moment it may have been changed to keep somebody out."""
+        return self.db.one("SELECT id FROM users WHERE id=? AND password=?", row["id"], row["password"]) is not None
 
     def knows(self, user_id: int, password: str) -> bool:
         row = self.db.one("SELECT password FROM users WHERE id=?", user_id)
@@ -259,6 +273,11 @@ class People:
             self.db.update("users", user_id, name=name, owner=int(owner))
             self._set_roles(user_id, {} if owner else roles)
 
+    def rename(self, user_id: int, name: str) -> None:
+        with self.db.transaction():
+            self._free(name, user_id)
+            self.db.update("users", user_id, name=name)
+
     def remove(self, user_id: int) -> None:
         """With everything that would still let them in: open pages and the keys they have made."""
         with self.db.transaction():
@@ -267,7 +286,7 @@ class People:
             self.db.run("DELETE FROM users WHERE id=?", user_id)
 
     def _free(self, name: str, user_id: int = 0) -> None:
-        if any(row["name"].casefold() == name.casefold() for row in self.db.all("SELECT name FROM users WHERE id<>?", user_id)):
+        if any(_same(row["name"], name) for row in self.db.all("SELECT name FROM users WHERE id<>?", user_id)):
             raise HTTPException(409, "somebody with this name is here already")
 
     def _keep_an_owner(self, user_id: int) -> None:

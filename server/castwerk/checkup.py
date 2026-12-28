@@ -189,8 +189,8 @@ class Checkup:
 
     def _told(self) -> set[int]:
         """The projects that get a message when the weekly run finds a problem."""
-        setting = self.publisher.brand_setting
-        return {row["id"] for row in self.db.all("SELECT id FROM brands") if setting(row["id"], "notify_url") and setting(row["id"], "notify_on") != "never"}
+        publisher = self.publisher
+        return {row["id"] for row in self.db.all("SELECT id FROM brands") if publisher.address(row["id"]) and publisher.brand_setting(row["id"], "notify_on") != "never"}
 
     # ------------------------------------------------------------ results
 

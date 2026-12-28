@@ -255,4 +255,5 @@ export const pages = {
   'Loading …': 'Lädt …',
   'Nothing happened yet.': 'Noch nichts passiert.',
   'What Castwerk saw last': 'Was Castwerk zuletzt gesehen hat',
+  'For 24 hours, only a manager can delete this post. Until then it counts for the limits of its account.': '24 Stunden lang kann nur die Projektleitung diesen Beitrag löschen. So lange zählt er für die Grenzen seines Kontos.',
 } as const

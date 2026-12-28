@@ -82,7 +82,8 @@ export type Snippet = { id: number; name: string; text: string }
 /** A project, called “brand” in the code and in the API. `phone`: may use the phone from the settings although others work in it. */
 export type Brand = { id: number; name: string; color: string; phone: 0 | 1; slots: Slot[]; snippets: Snippet[] }
 /** What belongs to one project, for its managers: GET and PUT /brands/{id}/settings */
-export type BrandSettings = { notify_url: string; notify_on: 'problems' | 'all' | 'never' }
+/** `notify_by`: the owner has entered the address, and only an owner can see it */
+export type BrandSettings = { notify_url: string; notify_on: 'problems' | 'all' | 'never'; notify_by: string }
 /** A manager connects accounts and opens their windows. An editor writes and plans posts. The owner may do everything. */
 export type Role = 'manager' | 'editor'
 export type Me = { id: number; name: string; owner: boolean; projects: Record<string, Role> }
@@ -117,6 +118,8 @@ export type Target = {
   due_at: string | null
   attempts: number
   finished_at: string | null
+  /** When the last button was pressed */
+  committed_at: string | null
   url: string
   error: string
   hint: string

@@ -35,7 +35,7 @@ export const people = {
   'Password forgotten? With a new link they choose another one. Until then the old one still works.': 'Passwort vergessen? Mit einem neuen Link wählt die Person ein anderes. Bis dahin gilt das alte weiter.',
   'Create the link': 'Link erstellen',
   'Remove {name}? The link stops working.': '{name} entfernen? Der Link funktioniert dann nicht mehr.',
-  'Remove {name}? They are signed out everywhere, and the keys they have made stop working, for example the script in OBS. Their posts stay.': '{name} entfernen? Die Person wird überall abgemeldet, auch auf offenen Seiten. Schlüssel, die sie erstellt hat, funktionieren nicht mehr, zum Beispiel das Skript in OBS. Ihre Beiträge bleiben.',
+  'Remove {name}? They are signed out everywhere, and the keys they have made stop working, for example the script in OBS. Messages no longer go to an address they have entered. Their posts stay.': '{name} entfernen? Die Person wird überall abgemeldet, auch auf offenen Seiten. Schlüssel, die sie erstellt hat, funktionieren nicht mehr, zum Beispiel das Skript in OBS. Nachrichten gehen nicht mehr an eine Adresse, die sie eingetragen hat. Ihre Beiträge bleiben.',
   '{name} is removed': '{name} ist entfernt',
 
   // the link of an invitation
@@ -72,4 +72,5 @@ export const people = {
   'Only the owner can open the windows of accounts and sign in there, because this Castwerk does not run in its container.': 'Nur der Admin kann die Fenster der Konten öffnen und sich dort anmelden, weil dieses Castwerk nicht in seinem Container läuft.',
   'Posts to it go through an Android phone. The owner of this Castwerk connects one.': 'Beiträge dafür gehen über ein Android-Handy raus. Das verbindet der Admin dieses Castwerks.',
   'A manager of this project looks after its name, posting times, messages and the start of the stream.': 'Um Name, Postzeiten, Nachrichten und den Start des Streams kümmert sich die Projektleitung.',
+  'The messages go to an address that {name} has entered. If you enter another one, they go there instead.': 'Die Nachrichten gehen an eine Adresse, die {name} eingetragen hat. Trägst du eine andere ein, gehen sie dorthin.',
 } as const

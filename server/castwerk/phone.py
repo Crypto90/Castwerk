@@ -121,6 +121,10 @@ class Phone:
         return await self.state()
 
     async def connect(self) -> None:
+        if not self.address and self.db.setting("phone_address") and not self._may_share():
+            error = PhoneError("this project may not use the phone from the settings")
+            error.hint = "Since other people work in this project, the owner has to allow it in the settings of the project."
+            raise error
         if not self.address:
             raise PhoneError("no phone is connected yet")
         answer = (await self._adb("connect", self.address, timeout=20)).decode(errors="replace")

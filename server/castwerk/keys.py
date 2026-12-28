@@ -70,7 +70,11 @@ class ApiKeys:
         """Who a script with this key is. One from before there were projects can reach all of them."""
         if not token.startswith(PREFIX):
             return None
-        row = self.db.one("SELECT * FROM api_keys WHERE token_hash=?", self._hash(token))
+        # Whoever has made it still has to be an owner or a manager of the project. One from before there were people belongs to the owner.
+        row = self.db.one(
+            "SELECT k.* FROM api_keys k JOIN users u ON u.id=k.user_id WHERE k.token_hash=? AND (u.owner=1 OR EXISTS"
+            " (SELECT 1 FROM members m WHERE m.user_id=u.id AND m.brand_id=k.brand_id AND m.role='manager'))", self._hash(token),
+        )
         if row is None:
             return None
         now = clock.now()

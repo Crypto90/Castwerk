@@ -187,20 +187,24 @@ SCHEMA = [
         FROM settings WHERE key='password' AND json_type(value)='text';
     UPDATE sessions SET user_id=(SELECT MIN(id) FROM users);
     UPDATE api_keys SET user_id=(SELECT MIN(id) FROM users);
+    UPDATE posts SET created_by=(SELECT MIN(id) FROM users);
     INSERT INTO brand_settings(brand_id, key, value)
         SELECT b.id, s.key, s.value FROM brands b JOIN settings s
         ON s.key IN ('notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
-    -- The connection to Twitch renews itself with a token that works only once, so it can only move to one project
-    INSERT INTO brand_settings(brand_id, key, value)
-        SELECT COALESCE((SELECT brand_id FROM posts WHERE status='live' ORDER BY id LIMIT 1), (SELECT MIN(id) FROM brands)), key, value
-        FROM settings WHERE key='twitch' AND EXISTS (SELECT 1 FROM brands);
+    -- There was one connection to Twitch for all brands. It stays that way until one of them gets its own, see live.py
+    INSERT INTO brand_settings(brand_id, key, value) SELECT b.id, 'twitch_shared', 'true' FROM brands b JOIN settings s ON s.key='twitch';
     DELETE FROM settings WHERE key IN (
-        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'twitch', 'checkup_last');
-    -- A file belongs to the project that used it first. Others that use it can see it all the same.
+        'password', 'language', 'notify_url', 'notify_on', 'live_delay', 'live_again', 'live_confirm', 'live_memory', 'checkup_last');
+    -- A file belongs to the project that used it first. Others that use it can see it all the same. One that nobody uses
+    -- stays without a project when there are several, because it is not known for which one it was.
+    CREATE TEMP TABLE used AS SELECT CAST(file AS INTEGER) AS file, MIN(post) AS post FROM (
+        SELECT m.value AS file, p.id AS post FROM posts p, json_each(p.media) m
+        UNION ALL SELECT m.value, t.post_id FROM targets t, json_each(t.options, '$.media') m) GROUP BY 1;
+    CREATE UNIQUE INDEX temp.used_by_file ON used(file);
     UPDATE media SET brand_id=COALESCE(
-        (SELECT p.brand_id FROM posts p WHERE EXISTS (SELECT 1 FROM json_each(p.media) WHERE json_each.value=media.id)
-            OR EXISTS (SELECT 1 FROM targets t, json_each(t.options, '$.media') m WHERE t.post_id=p.id AND m.value=media.id) ORDER BY p.id LIMIT 1),
-        (SELECT MIN(id) FROM brands));
+        (SELECT p.brand_id FROM used u JOIN posts p ON p.id=u.post WHERE u.file=media.id),
+        (SELECT CASE COUNT(*) WHEN 1 THEN MIN(id) END FROM brands));
+    DROP TABLE used;
     """,
 ]
 
