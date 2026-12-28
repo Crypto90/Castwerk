@@ -189,7 +189,7 @@ async def chromium(**options):
         browser = await playwright.chromium.launch(executable_path=os.environ.get("CASTWERK_TEST_CHROMIUM") or None)
         try:
             context = await browser.new_context(**options)
-            context.set_default_timeout(10_000)
+            context.set_default_timeout(30_000)
             yield context
         finally:
             await browser.close()

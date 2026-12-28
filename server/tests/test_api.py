@@ -979,7 +979,7 @@ async def test_events(client):
         assert (await browser.get("/api/events")).status_code == 401
         browser.cookies.set(COOKIE, client.cookies[COOKIE])
         for _ in range(3):
-            async with asyncio.timeout(5), browser.stream("GET", "/api/events") as stream:
+            async with asyncio.timeout(30), browser.stream("GET", "/api/events") as stream:
                 assert stream.headers["content-type"].startswith("text/event-stream") and "no-store" in stream.headers["cache-control"]
                 lines = stream.aiter_lines()
                 assert await anext(lines) == "retry: 3000"
@@ -994,7 +994,7 @@ async def test_events(client):
 
 async def test_events_end_with_the_session(client):
     async with listening(client.app) as port, httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, cookies=client.cookies) as browser:
-        async with asyncio.timeout(5), browser.stream("GET", "/api/events") as stream:
+        async with asyncio.timeout(30), browser.stream("GET", "/api/events") as stream:
             await until(lambda: bus(client)._listeners)
             client.db.run("DELETE FROM sessions")
             bus(client).send("posts")
@@ -1008,7 +1008,7 @@ async def test_a_client_that_falls_behind_has_to_reconnect(client):
     await asyncio.sleep(0)
     assert queue.get_nowait() is None and queue.empty() and not bus(client)._listeners
     async with listening(client.app) as port, httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, cookies=client.cookies) as browser:
-        async with asyncio.timeout(5), browser.stream("GET", "/api/events") as stream:
+        async with asyncio.timeout(30), browser.stream("GET", "/api/events") as stream:
             await until(lambda: bus(client)._listeners)
             for number in range(300):
                 bus(client).send("log", target=number)
@@ -1047,7 +1047,7 @@ async def test_window(client, window):
     async with connect(window, client.cookies[COOKIE], f"http://127.0.0.1:{window.port}") as socket:
         assert socket.subprotocol == "binary"
         await socket.send(b"hello")
-        assert await asyncio.wait_for(socket.recv(), 5) == b"hello" and viewers[window.account] == 1
+        assert await asyncio.wait_for(socket.recv(), 30) == b"hello" and viewers[window.account] == 1
     await until(lambda: viewers[window.account] == 0)
 
 
@@ -1072,7 +1072,7 @@ async def test_window_closes_after_sign_out(client, window, monkeypatch):
     async with connect(window, client.cookies[COOKIE], f"http://127.0.0.1:{window.port}") as socket:
         await ok(client.post("/api/logout"))
         with pytest.raises(websockets.ConnectionClosed):
-            await asyncio.wait_for(socket.recv(), 5)
+            await asyncio.wait_for(socket.recv(), 30)
 
 
 async def test_window_of_an_account_that_has_none(client, window):

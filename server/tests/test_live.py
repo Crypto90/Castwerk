@@ -790,7 +790,9 @@ async def test_projects_come_and_go(desk):
     watchers = Watchers(desk.db, Bus(), desk.vault, desk)
     first = watchers.of(1)
     run = asyncio.create_task(watchers.run())
-    await asyncio.sleep(0.05)
+    async with asyncio.timeout(30):
+        while not watchers._running:
+            await asyncio.sleep(0.01)
     assert watchers.of(1) is first and set(watchers._running) == {1}
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
@@ -929,7 +931,7 @@ async def test_words_do_not_reach_an_account_of_another_project(office):
         watcher.store.set_setting("live_memory", {})
         db.run("UPDATE posts SET live_at=''")
         assert (await office.ask(who, "POST", "/api/live", {"state": "started", "title": "Winter special"})).json() == {"new": True}
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(30):
             while (newest := db.one("SELECT text FROM posts ORDER BY id DESC LIMIT 1")["text"]) == "Live {title}":
                 await asyncio.sleep(0.02)
                 await watcher.look()

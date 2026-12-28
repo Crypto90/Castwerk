@@ -12,11 +12,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from castwerk.config import Config
 from castwerk.platforms.base import File, Job
 
+# How long a page may take. Only a test that fails has to wait for it, and the machine of GitHub is a slow one: a restore needs more
+# than the usual five seconds there.
+expect.set_options(timeout=30_000)
 REPLICAS = Path(__file__).parent / "replicas"
 # Chromium opens connections ahead of time, before a page is replaced by its replica. Nothing may leave this machine.
 NOWHERE = {name: "http://127.0.0.1:9" for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")}

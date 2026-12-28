@@ -71,7 +71,7 @@ async def house(config, interface):
 
         async def visit(name: str = "", role: tuple[bool, dict] = OWNER, path: str = "", host: str = "127.0.0.1", **options):
             context = await browser.new_context(base_url=f"http://{host}:{port}", **{"locale": "en-GB", **options})
-            context.set_default_timeout(8000)
+            context.set_default_timeout(30_000)
             if name:
                 await context.add_cookies([{"name": COOKIE, "value": sign_in(db, name, *role), "url": f"http://{host}:{port}"}])
             page = await context.new_page()

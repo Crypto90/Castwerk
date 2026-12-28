@@ -181,7 +181,7 @@ def leftovers(config: Config) -> list[str]:
 
 
 async def settled(condition) -> None:
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30):
         while not condition():
             await asyncio.sleep(0.01)
 

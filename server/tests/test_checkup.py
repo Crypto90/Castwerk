@@ -88,12 +88,12 @@ class Station:
         await self.finish()
 
     async def finish(self) -> None:
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(30):
             await self.checkup._work()
             await asyncio.gather(*self.publisher._notices)
 
     async def until(self, condition) -> None:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(30):
             while not condition():
                 await asyncio.sleep(0.005)
 
@@ -1054,7 +1054,7 @@ async def at_work(station):
 
     station.behave = slow
     work = asyncio.create_task(station.finish())
-    await asyncio.wait_for(started.wait(), 10)
+    await asyncio.wait_for(started.wait(), 30)
     yield
     go_on.set()
     await work
@@ -1289,11 +1289,11 @@ async def test_an_address_that_never_answers_holds_nobody_up(weekly, monkeypatch
     account = weekly.account()
     weekly.time = MONDAY
     weekly.checkup._start_weekly()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30):
         await weekly.checkup._work()
     [notice] = weekly.publisher._notices
     weekly.checkup.start_one(account, "post")
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(30):
         await weekly.checkup._work()
     assert len(weekly.jobs) == 3 and not notice.done()
     notice.cancel()
@@ -1313,12 +1313,12 @@ async def test_the_last_run_is_the_one_of_everything(station):
 
 async def test_everybody_has_their_own_patience(station, monkeypatch):
     """Checks that have waited for long do not take those along that somebody has just started."""
-    monkeypatch.setattr(checkup, "PATIENCE", 0.4)
+    monkeypatch.setattr(checkup, "PATIENCE", 1.5)
     old, new = station.account(), station.account()
     station.post(old), station.post(new)  # both are needed for a post right now
     station.checkup.start_one(old, "post")
     work = asyncio.create_task(station.finish())
-    await asyncio.sleep(0.25)
+    await asyncio.sleep(1)
     station.checkup.start_one(new, "post")
     await station.until(lambda: station.check(old)["status"] == "skipped")
     assert station.check(new)["status"] == "waiting"
