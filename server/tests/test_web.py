@@ -162,6 +162,22 @@ async def test_no_browser_at_all(machine):
     assert machine.sandboxed is None
 
 
+async def test_chromium_gets_webgl(machine, tmp_path):
+    machine.behave("sleep 30")
+    session = await machine._start(1, [], debug=False)
+    for process in session.processes:
+        await machine._kill(process, 1)
+    assert browser_module.GRAPHICS in (tmp_path / "calls").read_text().split()
+    async with async_playwright() as playwright:  # it is enough by itself, without a graphics card
+        chromium = await playwright.chromium.launch(
+            executable_path=os.environ.get("CASTWERK_TEST_CHROMIUM") or None, env={**os.environ, **NOWHERE},
+            args=[browser_module.GRAPHICS], ignore_default_args=["--enable-unsafe-swiftshader"],
+        )
+        page = await chromium.new_page()
+        assert await page.evaluate("!!document.createElement('canvas').getContext('webgl')")
+        await chromium.close()
+
+
 def test_what_counts_as_a_failed_file():
     """Too broad, and a harmless notice stops the post. Too narrow, and it goes out without one of its pictures."""
     for words in (
