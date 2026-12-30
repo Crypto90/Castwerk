@@ -33,6 +33,8 @@ from .config import Config
 
 LOG = logging.getLogger("castwerk")
 WIDTH, HEIGHT = 1360, 900
+# WebGL without a graphics card, which a container does not have. Instagram's editor needs it for pictures (December 2026).
+GRAPHICS = "--use-angle=swiftshader-webgl"
 IDLE_MINUTES = 20
 
 
@@ -163,7 +165,7 @@ class Browsers:
         args = [
             self.binary(), f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
             "--password-store=basic", "--disable-dev-shm-usage", "--lang=en-US",
-            "--window-position=0,0", f"--window-size={WIDTH},{HEIGHT}", "--start-maximized",
+            "--window-position=0,0", f"--window-size={WIDTH},{HEIGHT}", "--start-maximized", GRAPHICS,
         ]
         if port:
             args += [f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1"]
