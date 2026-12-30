@@ -6,7 +6,9 @@ name: castwerk
 
 services:
   castwerk:
-    build: .
+    build:
+      context: .
+      network: ${CASTWERK_BUILD_NETWORK:-default} # only for building, see .env.example
     image: castwerk
     container_name: castwerk
     restart: unless-stopped
