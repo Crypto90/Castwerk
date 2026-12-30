@@ -297,6 +297,9 @@ async def _switch(web: Web, name: str, wanted: bool) -> bool:
             if await switch.evaluate(state) != wanted:
                 await switch.evaluate("e => e.click()")
                 await web.page.wait_for_timeout(500)
+                # Accounts that share everything on Threads are asked: only this post, or all of them from now on?
+                if name == "threads_switch" and not wanted and await web.click_if("threads_only_this", 2):
+                    await web.page.wait_for_timeout(500)
         return all([await switch.evaluate(state) == wanted for switch in switches])
     except PlaywrightError:
         return False

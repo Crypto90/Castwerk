@@ -46,6 +46,7 @@
   "section": "[role=dialog] >> role=button[name=/^(Share to|Advanced settings|Teilen (auf|in)|Erweiterte Einstellungen)\\b/i]",
   "threads_row": "[role=dialog] :not([contenteditable=true], [contenteditable=true] *):text-matches(\"\\\\bThreads\\\\b\")",
   "threads_switch": "[role=dialog] >> xpath=.//*[@type='checkbox' or @role='switch'][ancestor::div[count(.//*[@type='checkbox' or @role='switch'])=1 and not(.//*[@contenteditable='true' or @role='button']) and contains(., 'Threads') and not(contains(., 'AI ') or contains(., 'KI-')) and string-length(normalize-space(.)) < 200]]",
+  "threads_only_this": "[role=dialog] >> role=button[name=/^(Don.t share this (post|reel|video)|(Diesen Beitrag|Dieses (Reel|Video)) nicht teilen)$/i]",
   "ai_label_switch": "[role=dialog] >> xpath=.//*[@type='checkbox' or @role='switch'][ancestor::div[count(.//*[@type='checkbox' or @role='switch'])=1 and not(.//*[@contenteditable='true']) and (contains(., 'AI') or contains(., 'KI')) and (contains(., 'abel') or contains(., 'ennzeich') or contains(., 'AI info') or contains(., 'AI Info') or contains(., 'KI-Info') or contains(., 'Made with') or contains(., 'erstellt')) and not(contains(., 'Threads')) and string-length(normalize-space(.)) < 200]]",
   "share": "[role=dialog] >> role=button[name=/^(Share|Teilen)$/i]",
   "posted": "[role=dialog] :not([contenteditable=true], [contenteditable=true] *):text-matches(\"^(your )?(post|reel) (has been )?shared|^dein(e)? (beitrag|reel) wurde geteilt\", \"i\")",
