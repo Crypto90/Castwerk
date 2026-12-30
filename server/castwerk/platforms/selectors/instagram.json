@@ -12,14 +12,10 @@
     "a:has(svg[aria-label=\"New post\"])",
     "[role=button]:has(svg[aria-label=\"New post\"])",
     "a:has(svg[aria-label=\"Neuer Beitrag\"])",
-    "[role=button]:has(svg[aria-label=\"Neuer Beitrag\"])"
+    "[role=button]:has(svg[aria-label=\"Neuer Beitrag\"])",
+    "body:not(:has(svg:is([aria-label=\"New post\"], [aria-label=\"Neuer Beitrag\"]))) :is(a, [role=button]):has(svg:is([aria-label=\"Post\"], [aria-label=\"Beitrag\"]))"
   ],
-  "menu_post": [
-    "a:has(svg[aria-label=\"Post\"])",
-    "[role=button]:has(svg[aria-label=\"Post\"])",
-    "a:has(svg[aria-label=\"Beitrag\"])",
-    "[role=button]:has(svg[aria-label=\"Beitrag\"])"
-  ],
+  "menu_post": "body:has(svg:is([aria-label=\"New post\"], [aria-label=\"Neuer Beitrag\"])) :is(a, [role=button]):has(svg:is([aria-label=\"Post\"], [aria-label=\"Beitrag\"]))",
   "dialog": "[role=dialog]:has(input[type=file])",
   "file": ["[role=dialog] input[type=file][accept*=\"video/mp4\"]", "[role=dialog] input[type=file][multiple]"],
   "upload_error": "[role=dialog] >> text=/(could ?n.t|could not|can.?t|cannot) be uploaded|not supported|nicht hochgeladen werden|nicht unterstützt/i",

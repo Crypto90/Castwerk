@@ -22,6 +22,11 @@ if (scene === 'popups') setTimeout(() => {
 
 $('#create') && ($('#create').onclick = () => scene === 'no-menu' ? open() : $('#menu').classList.toggle('off'));
 $('#menu') && ($('#menu').onclick = open);
+if (scene === 'professional') {  // no "New post", the entries of its menu are in the sidebar, and the editor takes a moment
+  $('#create').remove(); $('#menu').classList.remove('off');
+  $('#menu').insertAdjacentHTML('afterend', '<a class="_a6hd" href="#"><svg aria-label="Live video"></svg><span>Live</span></a><a class="_a6hd" href="#"><svg aria-label="Ad"></svg><span>Ad</span></a>');
+  $('#menu').onclick = () => { state.opened = (state.opened || 0) + 1; document.title = `opened ${state.opened}`; setTimeout(open, 1200); };
+}
 
 function open() {
   layer.innerHTML = `<div role="dialog" id="editor"><div class="_ac76"><div role="heading">Create new post</div></div>

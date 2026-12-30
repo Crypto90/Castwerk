@@ -63,7 +63,8 @@ if ($('#start')) start.onclick = () => {
   };
   image.onclick = () => {
     state.panel = true;
-    panel.innerHTML = '<p>Drag up to 10 images or <a role="button" tabindex="0">select from your computer</a></p><button aria-label="Cancel image post">x</button>';
+    const [drag, choose] = at('UCgerman') ? ['Bis zu 10 Bilder oder GIFs per Drag and Drop hinzufügen oder', 'dateien auf computer auswählen'] : ['Drag up to 10 images or', 'select from your computer'];
+    panel.innerHTML = `<p>${drag} <a role="button" tabindex="0">${choose}</a></p><button aria-label="Cancel image post">x</button>`;
     panel.querySelector('a').onclick = () => {
       const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.multiple = LIMIT === 'multiple';
       i.onchange = () => setTimeout(() => {

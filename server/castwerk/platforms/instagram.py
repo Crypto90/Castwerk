@@ -185,7 +185,11 @@ async def publish(job: Job) -> Result:
 
 
 async def _open_editor(web: Web) -> None:
-    """The sidebar entry opens the editor directly or shows a small menu first."""
+    """The sidebar entry opens the editor directly or shows a small menu first.
+
+    Professional accounts have no “New post”: “Post”, “Live video” and “Ad” stand in the sidebar themselves (December 2026).
+    There, “Post” is the entry and not the menu, otherwise it would be clicked a second time while the editor opens.
+    """
     for _ in range(2):
         await web.click("create")
         if await web.first_of(["dialog", "menu_post"], 8) == "menu_post":
