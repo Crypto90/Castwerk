@@ -49,6 +49,15 @@ async def test_carousel_keeps_the_order(make_job, samples):
     assert result.url.endswith("/p/ABC/") and not result.warnings
 
 
+async def test_sidebar_of_a_professional_account(make_job, samples):
+    """It has “Post” instead of “New post”, and a second click would open a second editor on top of the first."""
+    browsers = site(scene="professional")
+    result = await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers))
+    (sent,) = browsers.sent(CREATE)
+    assert sent["opened"] == 1 and sent["files"] == ["wide.jpg"]
+    assert result.url.endswith("/p/ABC/") and not result.warnings
+
+
 @pytest.mark.parametrize("scene", ["popups", "only-portrait"])
 async def test_reel_waits_until_it_is_processed(make_job, samples, scene):
     busy = (200, 'for (;;);{"payload": {"statusCode": 202}}')

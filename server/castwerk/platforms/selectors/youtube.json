@@ -98,7 +98,7 @@
   "add_image": "role=button[name=/^(add an image|image|bild|bild hinzufügen)$/i]",
   "choose_image": [
     ":not([contenteditable], [contenteditable] *):text-matches(\"select from your computer\", \"i\")",
-    ":not([contenteditable], [contenteditable] *):text-matches(\"von (deinem )?computer auswählen\", \"i\")"
+    ":not([contenteditable], [contenteditable] *):text-matches(\"(von|auf) (deinem )?computer auswählen\", \"i\")"
   ],
   "attached_image": "img[src^=\"data:\"], img[src^=\"blob:\"]",
   "add_poll": [

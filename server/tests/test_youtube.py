@@ -197,6 +197,14 @@ async def test_community_with_pictures(make_job, samples):
     assert body["files"] == 2 and body["text"].split() == "Heute Abend! Wer ist dabei?".split()
 
 
+async def test_community_picture_on_the_german_page(make_job, samples):
+    """A real channel showed the German page in spite of ?hl=en, with these words (December 2026)."""
+    browsers = Tube()
+    job = make_job("youtube", "community", "Hallo", [samples / "wide.jpg"], options={"channel": "UCgerman000"}, browsers=browsers)
+    await publish(job)
+    assert sent(browsers) == [{"text": "Hallo", "files": 1}]
+
+
 async def test_community_link_and_single_picture_site(make_job, samples):
     browsers = Tube(answer=(200, {"actions": [{"post": {"postId": "UgkxFROM_THE-ANSWER"}}]}))
     job = make_job(
