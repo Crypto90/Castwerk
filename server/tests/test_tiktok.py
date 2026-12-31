@@ -332,3 +332,46 @@ async def test_hashtags_in_a_text_from_right_to_left(make_job, samples):
     await publish(make_job("tiktok", "video", text, [samples / "tall.mp4"], browsers=browsers))
     [body] = sent(browsers)
     assert body["text"].split() == ["مرحبا", "#live", "،", "كيف", "الحال", "#gaming"] and body["linked"] == ["#live", "#gaming"]
+
+
+async def test_the_older_form_of_the_checkboxes(make_job, samples):
+    browsers = Studio(scene="boxes-apart")
+    await publish(make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], options={"comments": False, "reuse": False}, browsers=browsers))
+    [body] = sent(browsers)
+    assert (body["comments"], body["reuse"]) == (False, False)
+
+
+@pytest.mark.parametrize(("post_type", "name"), [("video", "tall.mp4"), ("photos", "tall.jpg")])
+async def test_own_brand(make_job, samples, post_type, name):
+    """Only this box, and not the one for paid partnerships next to it."""
+    browsers = Studio()
+    result = await publish(make_job("tiktok", post_type, "Hallo", [samples / name], options={"own_brand": True, "ai": True}, browsers=browsers))
+    [body] = sent(browsers)
+    assert (body["brand"], body["paid"], body["ai"], body["comments"]) == (True, False, True, True) and not result.warnings
+
+
+async def test_never_without_the_note_about_the_own_brand(make_job, samples):
+    browsers = Studio(scene="no-brand")
+    job = make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], options={"own_brand": True}, browsers=browsers)
+    with pytest.raises(PageChanged, match="your own brand"):
+        await publish(job)
+    assert job.state["committed"] == 0 and not sent(browsers)
+
+
+async def test_a_video_with_a_cover(make_job, samples):
+    browsers = Studio()
+    result = await publish(make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], cover=samples / "tall.jpg", browsers=browsers))
+    [body] = sent(browsers)
+    assert body["cover"] == "tall.jpg" and not result.warnings
+
+
+@pytest.mark.parametrize("scene", ["", "no-cover"])
+async def test_a_cover_that_is_not_taken_does_not_stop_the_video(make_job, samples, tmp_path, monkeypatch, scene):
+    """The window for it must not stay open, because it covers the button."""
+    monkeypatch.setattr(tiktok, "COVER_SECONDS", 1)
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"no picture")
+    browsers = Studio(scene=scene)
+    result = await publish(make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], cover=broken, browsers=browsers))
+    [body] = sent(browsers)
+    assert body["cover"] == "" and [warning.startswith("The cover") for warning in result.warnings] == [True]

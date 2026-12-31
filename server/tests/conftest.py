@@ -108,6 +108,7 @@ def make_job(config):
             log=lambda message, level="info", shot="": lines.append(f"{level}: {message}"),
             _commit=lambda: state.update(committed=state["committed"] + 1),
             _uncommit=lambda: state.update(committed=0),
+            cover=extra.pop("cover", None),
         )
         assert not extra, f"unknown arguments: {extra}"
         job.state, job.lines = state, lines

@@ -73,7 +73,7 @@ class Option:
 
     key: str
     label: str
-    kind: str = "text"  # text | textarea | select | switch | tags | answers (of a poll)
+    kind: str = "text"  # text | textarea | select | switch | tags | answers (of a poll) | picture (of the media library)
     help: str = ""
     default: Any = ""
     choices: tuple[tuple[str, str], ...] = ()
@@ -102,6 +102,31 @@ def answers(options: dict) -> list[str]:
     return [line for line in (" ".join(str(line).split()) for line in (value.splitlines() if isinstance(value, str) else value)) if line]
 
 
+# The picture that stands for a video before somebody plays it. These two have the same keys on every platform.
+COVER = Option(
+    "cover", "Cover", kind="picture",
+    help="A picture from the media library. It gets the shape of the video. Without one, the site takes the beginning of the video.",
+)
+COVER_AT = Option(
+    "cover_at", "Cover from the video", max_length=10,
+    help="The second of the video to show, for example 2.5. A picture chosen above comes first.",
+)
+
+
+def cover_second(options: dict) -> float | None:
+    """The moment of the video that becomes its cover. Raises ValueError when it is no number."""
+    value = options.get("cover_at")
+    text = "" if value is None else str(value).strip().replace(",", ".")
+    if text and not re.fullmatch(r"\d{1,5}(\.\d*)?", text):
+        raise ValueError(text)
+    return float(text) if text else None
+
+
+def files_in(options: dict) -> list[int]:
+    """Every file of the media library that the options of one account use."""
+    return [*(options.get("media") or []), *filter(None, [options.get("cover")])]
+
+
 @dataclass(frozen=True)
 class PostType:
     key: str
@@ -118,6 +143,11 @@ class PostType:
     alt_text: str = "image"  # which files take a description: "image", "all" or "" for none
     max_alt: int = 1000  # the longest description, a longer one is cut. 0: never
     leaves: str = ""  # what a rehearsal leaves behind on the platform, see checkup.py
+
+    @property
+    def covered(self) -> bool:
+        """Whether a video gets a cover here."""
+        return any(option.key == "cover" for option in self.options)
 
     def public(self, method: str, mode: str) -> dict:
         return {
@@ -223,6 +253,7 @@ class Job:
     log: Callable[..., None]
     _commit: Callable[[], None]
     _uncommit: Callable[[], None]
+    cover: Path | None = None  # a JPEG in the shape of the video
 
     def option(self, key: str, default: Any = "") -> Any:
         value = self.options.get(key)

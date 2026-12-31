@@ -167,7 +167,7 @@ class Access:
         where, brands = self.within("p.brand_id")
         behind = f"SELECT p.id FROM media p WHERE {where} AND p.design<>'' AND json_extract(p.design, '$.picture')=? LIMIT 1"
         return bool(brands) and (
-            self.db.one(f"SELECT p.id FROM posts p WHERE {where} AND {USES} LIMIT 1", *brands, item["id"], item["id"]) is not None
+            self.db.one(f"SELECT p.id FROM posts p WHERE {where} AND {USES} LIMIT 1", *brands, *(item["id"],) * 3) is not None
             or self.db.one(behind, *brands, item["id"]) is not None
         )
 
@@ -189,10 +189,11 @@ class Access:
         return self.need("brands", wanted, role)["id"]
 
 
-# Whether the post p uses a file, for all accounts or for one of them. Takes the number of the file twice.
+# Whether the post p uses a file, for all accounts or for one of them, or as the cover of a video. Takes the number of the file three times.
 USES = (
     "(EXISTS (SELECT 1 FROM json_each(p.media) f WHERE f.value=?)"
-    " OR EXISTS (SELECT 1 FROM targets t, json_each(t.options, '$.media') f WHERE t.post_id=p.id AND f.value=?))"
+    " OR EXISTS (SELECT 1 FROM targets t, json_each(t.options, '$.media') f WHERE t.post_id=p.id AND f.value=?)"
+    " OR EXISTS (SELECT 1 FROM targets t WHERE t.post_id=p.id AND json_extract(t.options, '$.cover')=?))"
 )
 
 

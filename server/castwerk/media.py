@@ -28,6 +28,7 @@ VIDEO_CONTAINERS = {"mov", "matroska", "avi", "mpegts", "flv", "mpeg"}
 FITS = ("auto", "blur", "crop", "none")
 PIPELINE = 5  # raise this when the output of prepare() changes, so cached files are not reused
 MB = 1024 * 1024
+COVER_MB = 2  # what YouTube has always taken for a thumbnail
 
 # Phones record in HDR. Shown as it is on a normal screen it looks pale. White paper has 203 nits there (ITU-R BT.2408):
 # up to 70 % of that everything keeps its color, and only the bright rest is pressed together.
@@ -372,6 +373,10 @@ WHITE = "format=rgba,split[a][b];[a]drawbox=c=white@1:replace=1:t=fill[w];[w][b]
 SQUARE = "scale=iw*sar:ih,setsar=1,"  # camcorders store pixels that are not square
 
 
+def _cover_width(aspect: float) -> int:
+    return 1920 if aspect > 1 else 1080
+
+
 def _even(value: float) -> int:
     return max(2, int(round(value / 2)) * 2)
 
@@ -465,6 +470,50 @@ class Pipeline:
             return target
         finally:
             part.unlink(missing_ok=True)
+
+    async def cover(self, video: Path, item: dict) -> Path:
+        """A picture of the media library as the cover of a finished video, in its shape."""
+        info = await probe(video)
+        aspect = info["width"] / info["height"]
+        rule = MediaRule(kinds=("image",), min_aspect=aspect, max_aspect=aspect, target_aspect=aspect, max_width=_cover_width(aspect), image_mb=COVER_MB)
+        return await self.prepare(item, rule)
+
+    async def moment(self, video: Path, second: float) -> Path:
+        """One picture out of a finished video, as its cover."""
+        key = hashlib.sha256(f"{PIPELINE}|{video.name}|{second:.3f}".encode()).hexdigest()[:24]
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            target = self.config.cache_dir / f"{key}.jpg"
+            if target.is_file():
+                os.utime(target)
+                return target
+            info = await probe(video)
+            if second >= info["duration"]:
+                raise MediaError("the video is shorter than the second chosen for its cover")
+            width = _cover_width(info["width"] / info["height"])
+            part = target.with_suffix(".part.jpg")
+            try:
+                for earlier in (0, 0.2, 1, second):  # no picture begins between the last one and the end
+                    moment = max(0, second - earlier)
+                    await self._still(video, moment, width, 2, part)
+                    if part.is_file():
+                        break
+                else:
+                    raise MediaError("no picture could be taken from this video for its cover")
+                for quality in (4, 7, 12, 18):
+                    if part.stat().st_size <= COVER_MB * MB:
+                        break
+                    await self._still(video, moment, width, quality, part)
+                os.replace(part, target)
+                return target
+            finally:
+                part.unlink(missing_ok=True)
+
+    async def _still(self, video: Path, second: float, width: int, quality: int, target: Path) -> None:
+        async with self._pictures:
+            await _run(
+                "ffmpeg", "-y", "-v", "error", "-ss", f"{second:.3f}", "-i", str(video), "-frames:v", "1",
+                "-vf", f"scale='min({width},iw)':-2:flags=lanczos,format=yuvj420p", "-q:v", str(quality), str(target), timeout=300,
+            )
 
     async def _image(self, source: Path, item: dict, rule: MediaRule, fit: str, target: Path) -> Path:
         graph, changed = _filters(item, rule, fit)

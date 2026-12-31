@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
@@ -19,7 +20,7 @@ from ..media import MediaRule
 from ..selector_table import selectors
 from ..web import Web, tab
 from ._page import REFUSED, length, letters, listen, messages
-from .base import Driver, DriverError, Job, NeedsHuman, Option, PageChanged, Platform, PostType, Rejected, Result, left_out
+from .base import COVER, COVER_AT, Driver, DriverError, Job, NeedsHuman, Option, PageChanged, Platform, PostType, Rejected, Result, left_out
 
 STUDIO = "https://www.tiktok.com/tiktokstudio"
 MARKS = "".join(filter(lambda c: unicodedata.category(c)[0] == "M", map(chr, range(0x300, 0x11000))))  # part of a letter, e.g. in Hindi
@@ -28,6 +29,7 @@ HOPELESS = re.compile(r"too (long|short|large|small)|format|not supported|at lea
 CREATE = re.compile(r"/web/project/post/(v\d+/?)?(\?|$)")  # the request that creates the post
 WAIT = 120  # seconds for a word about the post
 UPLOAD_SECONDS = 45 * 60
+COVER_SECONDS = 20  # how long the page may take for each step with a cover
 SUGGESTION_SECONDS = 5  # how long the list of hashtags may take
 
 
@@ -48,6 +50,10 @@ VISIBILITY = Option(
 )
 COMMENTS = Option("comments", "Allow comments", kind="switch", default=True)
 AI = Option("ai", "Label as AI-generated", kind="switch", default=False, help="TikTok requires the label for realistic AI pictures, videos and voices.")
+BRAND = Option(
+    "own_brand", "Promotes your own brand", kind="switch", default=False,
+    help="TikTok requires this note when a post promotes yourself, your own project or your own business. People see “Promotional content” below it.",
+)
 
 PLATFORM = Platform(
     key="tiktok",
@@ -76,7 +82,10 @@ PLATFORM = Platform(
                 VISIBILITY,
                 COMMENTS,
                 Option("reuse", "Allow duets, stitches and other reuse", kind="switch", default=True),
+                BRAND,
                 AI,
+                COVER,
+                COVER_AT,
             ),
             note="Upright or wide. A picture becomes a clip of 7 seconds.",
             alt_text="",
@@ -86,7 +95,7 @@ PLATFORM = Platform(
             label="Photos",
             rule=MediaRule(kinds=("image",), min_count=1, max_count=35, image_mb=50, image_format="keep"),
             max_text=4000,
-            options=(Option("title", "Headline", max_length=90, help="Shown in the feed above the text."), VISIBILITY, COMMENTS, AI),
+            options=(Option("title", "Headline", max_length=90, help="Shown in the feed above the text."), VISIBILITY, COMMENTS, BRAND, AI),
             note="Up to 35 pictures to swipe through. Upright pictures fill the screen.",
             alt_text="",
         ),
@@ -120,6 +129,10 @@ async def publish(job: Job) -> Result:
         await _close_popups(web, 2)
         warnings = await _fill_in(web, job, photos, text)
         button = await _ready(web, own)
+        if job.cover:  # only a video that has arrived completely has one
+            if not await _choose_cover(web, job.cover):
+                warnings.append("The cover could not be set, so TikTok takes the beginning of the video.")
+            button = await _ready(web, own)
         earlier = await _listed(web)
         answers = listen(web.page, CREATE)
         old = letters(" ".join(await messages(web, "sent") + await messages(web, "send_error")))
@@ -224,6 +237,8 @@ async def _fill_in(web: Web, job: Job, photos: bool, text: str) -> list[str]:
         raise PageChanged("comments could not be switched off", hint=SHUT)
     if not photos and not job.option("reuse", True) and not await _forbid_reuse(web):
         raise PageChanged("reuse of the video could not be switched off", hint=SHUT)
+    if job.option("own_brand", False):
+        await _name_brand(web)
     if job.option("ai", False):
         await _label_ai(web)
     return warnings
@@ -337,18 +352,65 @@ async def _forbid_reuse(web: Web) -> bool:
 
 async def _label_ai(web: Web) -> None:
     """The label is a rule of TikTok, so a post without it must not go out."""
-    if await _show_more(web, "ai_switch"):
-        switch = web.locate("ai_switch").first
-        on = "e => e.dataset.state === 'checked' || e.getAttribute('aria-checked') === 'true'"
-        if await switch.evaluate(on):
-            return
-        await switch.click(force=True)
-        await web.click_if("ai_confirm", 3)
-        for _ in range(10):
-            if await switch.evaluate(on):
+    if not await _switch_on(web, "ai_switch", "ai_confirm"):
+        raise PageChanged("could not switch on the label for AI-generated content", hint="Nothing was posted.")
+
+
+async def _name_brand(web: Web) -> None:
+    """Advertising has to be marked, also that for a project of one's own. So a post without the note must not go out."""
+    try:
+        if await _switch_on(web, "brand_switch") and await web.seen("brand_choice", 5):
+            box = web.locate("brand_box").first
+            if not await box.is_checked():
+                await box.click(force=True)  # the real checkbox lies invisible under a drawn one
+                await web.page.wait_for_timeout(500)
+            if await box.is_checked():
                 return
-            await web.page.wait_for_timeout(300)
-    raise PageChanged("could not switch on the label for AI-generated content", hint="Nothing was posted.")
+    except PlaywrightError:
+        pass
+    raise PageChanged("could not mark the post as promotion for your own brand", hint="Nothing was posted.")
+
+
+async def _switch_on(web: Web, name: str, confirm: str = "") -> bool:
+    if not await _show_more(web, name):
+        return False
+    switch = web.locate(name).first
+    on = "e => e.dataset.state === 'checked' || e.getAttribute('aria-checked') === 'true'"
+    if await switch.evaluate(on):
+        return True
+    await switch.click(force=True)
+    if confirm:
+        await web.click_if(confirm, 3)
+    for _ in range(10):
+        if await switch.evaluate(on):
+            return True
+        await web.page.wait_for_timeout(300)
+    return False
+
+
+async def _choose_cover(web: Web, cover: Path) -> bool:
+    """In a window of its own. An open one covers the whole form, so it is closed again in any case."""
+    async def shown() -> str:
+        picture = web.locate("cover_shown").first
+        return await picture.get_attribute("src") or "" if await picture.count() else ""
+
+    try:
+        before = await shown()
+        await web.click("cover_edit", COVER_SECONDS)
+        await web.upload("cover_file", [cover], COVER_SECONDS)
+        if await web.seen("cover_taken", COVER_SECONDS):
+            await (await web.enabled("cover_save", COVER_SECONDS)).click()
+            if await web.gone("cover_window", COVER_SECONDS * 3):
+                for _ in range(COVER_SECONDS * 2):
+                    if await shown() not in ("", before):
+                        return True
+                    await web.page.wait_for_timeout(500)
+                return False
+    except (PageChanged, PlaywrightError):
+        pass
+    await web.click_if("cover_cancel", 1)
+    await web.gone("cover_window", 5)
+    return False
 
 
 # ---------------------------------------------------------------- after the button

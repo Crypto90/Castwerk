@@ -19,6 +19,8 @@ from castwerk.media import MIMES, MediaRule, Pipeline, probe
 from castwerk.phone import Phone, PhoneError
 from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import (
+    COVER,
+    COVER_AT,
     Driver,
     DriverError,
     Job,
@@ -112,6 +114,7 @@ def station(config, monkeypatch):
         types=(
             PostType("post", "Post", MediaRule(max_count=3, max_width=320), max_text=500),
             PostType("hand", "By hand", MediaRule(), default_mode="assist"),
+            PostType("reel", "Reel", MediaRule(still_seconds=2), options=(COVER, COVER_AT)),
             PostType("document", "Document", MediaRule(kinds=("image", "document"), max_count=5, alike=True, bind=True)),
         ),
     )
@@ -179,6 +182,40 @@ async def test_media_is_fitted_for_the_platform(station, samples):
     await station.tick()
     file = station.calls[0].files[0]
     assert file.kind == "image" and file.alt == "A test picture" and file.path.parent == station.config.cache_dir
+
+
+async def library(station, samples, name: str) -> int:
+    raw = (samples / name).read_bytes()
+    (station.config.media_dir / name).write_bytes(raw)
+    info = await probe(samples / name)
+    keys = ("kind", "width", "height", "duration")
+    return station.db.insert(
+        "media", name=name, file=name, mime=MIMES[info["suffix"]], sha256=name, size=len(raw), created_at="now", **{key: info[key] for key in keys},
+    )
+
+
+async def test_the_cover_of_a_video(station, samples):
+    """A picture comes before a second of the video, and an account has no say in either."""
+    video, picture = [await library(station, samples, name) for name in ("tall.mp4", "wide.jpg")]
+    account = station.account(options={"cover": picture})
+    for options in ({"cover": picture, "cover_at": "1"}, {"cover_at": "1,5"}, {"cover_at": ""}, {}):
+        station.post(account, post_type="reel", media=[video], options=options)
+        await station.tick(hours=1)
+    station.post(account, post_type="post", media=[video], options={"cover": picture, "cover_at": 1})  # nobody asks for one there
+    await station.tick(hours=1)
+    covers = [job.cover for job in station.calls]
+    assert [cover is not None for cover in covers] == [True, True, False, False, False]
+    for cover in covers[:2]:
+        info = await probe(cover)
+        assert info["kind"] == "image" and abs(info["width"] / info["height"] - 360 / 640) < 0.02
+
+
+async def test_a_cover_that_was_deleted(station, samples):
+    video = await library(station, samples, "tall.mp4")
+    target = station.post(station.account(), post_type="reel", media=[video], options={"cover": 99})
+    await station.tick()
+    assert station.target(target)["status"] == "failed" and "cover of this post was deleted" in station.target(target)["error"]
+    assert not station.calls
 
 
 async def test_a_deleted_file_is_not_tried_again(station):

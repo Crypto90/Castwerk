@@ -41,7 +41,7 @@ from .people import EDITOR, MANAGER, MIN_PASSWORD, NOBODY, OPEN, Access, People,
 from .people import current as current_person
 from .phone import ADDRESS, Phone, PhoneError
 from .platforms import DRIVERS
-from .platforms.base import DriverError
+from .platforms.base import DriverError, files_in
 from .publisher import SETTINGS, Publisher, public_address
 from .vault import Sessions, Vault, check_password, hash_password
 
@@ -78,6 +78,8 @@ class KnownOptions(BaseModel):
     title: str | None = Field(default=None, max_length=300)
     link: Link | None = None
     media: list[int] | None = Field(default=None, max_length=50)
+    cover: int | None = None
+    cover_at: float | Annotated[str, Field(max_length=10)] | None = None
     alt: dict[str, str] | None = None
     answers: Annotated[list[Annotated[str, Field(max_length=1000)]], Field(max_length=50)] | Annotated[str, Field(max_length=10_000)] | None = None
     fit: Literal["", "auto", "blur", "crop", "none"] | None = None
@@ -1103,7 +1105,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             " OR p.status='live'"
         ):
             overrides = db.all("SELECT options FROM targets WHERE post_id=?", post["id"])
-            if media_id in post["media"] or any(media_id in (row["options"].get("media") or []) for row in overrides):
+            if media_id in post["media"] or any(media_id in files_in(row["options"]) for row in overrides):
                 raise HTTPException(409, "a planned post still uses this file")
         db.run("DELETE FROM media WHERE id=?", media_id)
         (config.media_dir / item["file"]).unlink(missing_ok=True)
@@ -1161,7 +1163,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     def own_parts(body: PostBody | CheckBody) -> None:
         """Every account and every file of a post has to be one that this person can see."""
-        files = [*body.media, *(number for target in body.targets for number in target.options.get("media") or [])]
+        files = [*body.media, *(number for target in body.targets for number in files_in(target.options))]
         for number in dict.fromkeys(files):
             item = db.one("SELECT * FROM media WHERE id=?", number)  # one that was deleted is a problem of the post, see compose.py
             if item is None and number > (db.one("SELECT seq FROM sqlite_sequence WHERE name='media'") or {"seq": 0})["seq"]:

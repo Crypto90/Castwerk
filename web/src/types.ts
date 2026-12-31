@@ -19,7 +19,7 @@ export type Rule = {
 export type Option = {
   key: string
   label: string
-  kind: 'text' | 'textarea' | 'select' | 'switch' | 'tags' | 'answers'
+  kind: 'text' | 'textarea' | 'select' | 'switch' | 'tags' | 'answers' | 'picture'
   help: string
   default: unknown
   choices: { value: string; label: string }[]

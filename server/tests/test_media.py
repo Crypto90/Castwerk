@@ -243,6 +243,28 @@ async def test_crop_fills_and_blur_shows_everything(add, pipeline, tmp_path, con
     assert left[0] > 200 and middle[1] > 200 and right[2] > 200
 
 
+@pytest.mark.parametrize("name", ["wide.jpg", "tall.jpg", "panorama.jpg", "clear.png", "photo.webp"])
+async def test_a_cover_gets_the_shape_of_its_video(add, pipeline, files, name):
+    """TikTok and Instagram would cut it otherwise."""
+    cover = await pipeline.cover(files / "tall.mp4", await add(name))
+    info = await probe(cover)
+    assert cover.suffix in (".jpg", ".jpeg", ".png") and abs(info["width"] / info["height"] - 360 / 640) < 0.02
+    assert await pipeline.cover(files / "tall.mp4", await add(name)) == cover
+
+
+@pytest.mark.parametrize("name", ["wide.mp4", "tall.mp4"])
+async def test_a_moment_of_a_video(pipeline, config, files, name):
+    first, later = await pipeline.moment(files / name, 0), await pipeline.moment(files / name, 0.5)
+    video, info = await probe(files / name), await probe(later)
+    assert (info["kind"], info["suffix"], info["width"], info["height"]) == ("image", ".jpg", video["width"], video["height"])
+    assert first != later and first.read_bytes() != later.read_bytes()
+    assert await pipeline.moment(files / name, 0.5) == later
+    assert (await pipeline.moment(files / name, video["duration"] - 0.01)).is_file()  # no picture begins that late
+    with pytest.raises(MediaError, match="shorter than the second"):
+        await pipeline.moment(files / name, 60)
+    assert not list(config.cache_dir.glob("*.part*"))
+
+
 # ---------------------------------------------------------------- special files
 
 

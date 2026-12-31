@@ -36,6 +36,9 @@ function details(file) {
   $('ytcp-uploads-dialog').innerHTML = `
     <section class="on"><div id="title-textarea"><div id="textbox" contenteditable>${file.name.replace(/\.\w+$/, '')}</div></div>
       <div id="description-textarea"><div id="textbox" contenteditable></div></div>
+      <ytcp-video-thumbnail-editor><ytcp-thumbnail-editor><span id="select-text">Upload file</span><span id="busy" style="display:none">Uploading…</span>
+        <ytcp-button id="options-button" style="display:none">Options</ytcp-button><input id="file-loader" type="file" accept="image/jpeg,image/png" style="display:none">
+        <div id="message" role="alert" style="display:none"></div></ytcp-thumbnail-editor></ytcp-video-thumbnail-editor>
       <ytcp-video-metadata-playlists><ytcp-text-dropdown-trigger><button>Select</button></ytcp-text-dropdown-trigger></ytcp-video-metadata-playlists>
       ${radio('VIDEO_MADE_FOR_KIDS_MFK', "Yes, it's made for kids")}${radio('VIDEO_MADE_FOR_KIDS_NOT_MFK', "No, it's not made for kids")}
       <ytcp-button id="toggle-button">Show more</ytcp-button><div id="more"></div></section>
@@ -44,6 +47,13 @@ function details(file) {
     <a href="https://youtu.be/AbCdEfGhIjK">https://youtu.be/AbCdEfGhIjK</a>
     <ytcp-video-upload-progress><span class="progress-label"></span></ytcp-video-upload-progress>
     <ytcp-button id="next-button">Next</ytcp-button><ytcp-button id="done-button" style="display:none">Publish</ytcp-button>`;
+  $('#file-loader').onchange = ({ target }) => {
+    const [{ name }] = target.files;
+    if (name.includes('broken')) { $('#message').textContent = 'File is corrupted'; $('#message').style.display = 'block'; return; }
+    $('#select-text').style.display = 'none'; $('#options-button').style.display = 'inline-block';
+    if (name.includes('stuck')) { $('#busy').style.display = 'inline'; return; }
+    $('#busy').style.display = 'inline'; setTimeout(() => { state.thumbnail = name; $('#busy').style.display = 'none'; }, 900);
+  };
   const [title, description] = document.querySelectorAll('#textbox');
   for (const box of [title, description]) {
     // As on the real page, a # opens a list of hashtags that lies over the buttons.

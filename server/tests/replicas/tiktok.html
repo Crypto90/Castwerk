@@ -9,6 +9,7 @@
 <script>
 // Test switches in the address of the replica are not possible, so special words in the caption trigger special answers.
 // What the server says to the request that creates the post comes from the test.
+const scene = name => document.cookie.includes('scene=' + name);
 const $ = s => document.querySelector(s), photos = new URLSearchParams(location.search).get('tab') === 'photo';
 customElements.define('tiktok-cookie-banner', class extends HTMLElement {
   connectedCallback() {
@@ -16,7 +17,7 @@ customElements.define('tiktok-cookie-banner', class extends HTMLElement {
     this.shadowRoot.querySelector('button').onclick = () => this.remove();
   }
 });
-const state = { files: [], uploaded: false, audience: 'Everyone', ai: false };
+const state = { files: [], uploaded: false, audience: 'Everyone', ai: false, brand: false, cover: '' };
 const dialog = html => { layer.innerHTML = `<div class="cover">${html}</div>`; };
 const close = () => { layer.innerHTML = ''; };
 
@@ -24,7 +25,7 @@ if (location.pathname.endsWith('/content')) {
   const seconds = Math.floor(Date.now() / 1000), id = s => String((BigInt(s) << 32n) + 77n);
   const rows = [`<a href="/@tester/video/${id(seconds - 90000)}">old post</a>`];
   // Another post went out shortly before this one.
-  if (document.cookie.includes('scene=earlier')) rows.unshift(`<a href="/@tester/video/${id(localStorage.earlier ||= seconds - 60)}">earlier post</a>`);
+  if (scene('earlier')) rows.unshift(`<a href="/@tester/video/${id(localStorage.earlier ||= seconds - 60)}">earlier post</a>`);
   // A new post needs a moment before it is listed.
   if (localStorage.posted) { if (sessionStorage.seen) rows.unshift(`<a href="/@tester/video/${id(+localStorage.posted)}">new post</a>`); sessionStorage.seen = 1; }
   root.innerHTML = rows.join('<br>');
@@ -43,6 +44,7 @@ function chosen(files) {
     ${photos ? '<input placeholder="Add a catchy title" maxlength="90" id="headline">' : ''}
     <div data-e2e="caption-editor"><div contenteditable="true" role="combobox" class="public-DraftEditor-content" dir="auto" id="editor">${state.files[0].replace(/\.\w+$/, '')}</div></div><div id="list"></div>
     <aside>Preview <div><b>@tester</b><p id="preview"></p></div></aside>
+    <div id="covers"></div>
     <div data-e2e="video_visibility_container"><button role="combobox" id="audience">Everyone</button><div id="choices"></div></div>
     <div id="more" role="button">Show more</div><div id="extra"></div>
     <button data-e2e="post_video_button" data-disabled="true" aria-disabled="true" id="post"><div>Post</div></button><div id="toast"></div>`;
@@ -56,8 +58,25 @@ function chosen(files) {
     if (state.files[0].includes('toolong')) { toast.textContent = "Couldn't upload: the video is too long"; return; }
     if (state.files[0].includes('broken')) { toast.textContent = 'Upload failed'; return; }
     state.uploaded = true; post.dataset.disabled = 'false'; post.setAttribute('aria-disabled', 'false');
+    if (!photos && !scene('no-cover')) {
+      covers.innerHTML = '<div data-e2e="cover_container"><img class="cover-image" src="data:,beginning" width="60" height="80"><div class="edit-container">Edit cover</div></div>';
+      covers.querySelector('.edit-container').onclick = pickCover;
+    }
   }, 1500);
   wire();
+}
+
+// The window for the cover lies on top of the whole form until it is saved or cancelled.
+function pickCover() {
+  dialog('<div role="dialog"><div class="ImageUpload__root"><input type="file" accept="image/jpeg, image/png, image/jpg" style="display:none">Upload cover</div><button>Cancel</button><button class="header-button">Save</button></div>');
+  const [cancel, save] = layer.querySelectorAll('button'); let name = '';
+  layer.querySelector('input').onchange = ({ target }) => {
+    if (target.files[0].name.includes('broken')) return;
+    name = target.files[0].name;
+    layer.querySelector('.ImageUpload__root').insertAdjacentHTML('beforeend', '<div class="ImageUpload__preview" aria-label="Uploaded cover image" style="width:30px;height:40px"></div>');
+  };
+  cancel.onclick = close;
+  save.onclick = () => setTimeout(() => { state.cover = name; covers.querySelector('img').src = 'data:,' + name; close(); }, 400);
 }
 
 function wire() {
@@ -90,8 +109,18 @@ function wire() {
     for (const o of choices.children) o.onclick = () => { state.audience = audience.textContent = o.firstChild.textContent; choices.innerHTML = ''; };
   };
   more.onclick = () => {
-    extra.innerHTML = `<div><label>Comment</label><div><input type="checkbox" checked id="comments"></div></div><div><label>Reuse of content</label><div><input type="checkbox" checked id="reuse"></div></div>
+    // Since December 2026 the box lies inside its label. Before, it stood next to it.
+    const box = (id, text, on = 'checked') => scene('boxes-apart') ? `<div><label>${text}</label><div><input type="checkbox" ${on} id="${id}"></div></div>`
+      : `<label class="Checkbox__root"><div class="Checkbox__inputWrapper"><input type="checkbox" ${on} id="${id}"></div><span>${text}</span></label>`;
+    extra.innerHTML = `${box('comments', 'Comment')}${box('reuse', 'Reuse of content')}
+      <div data-e2e="disclose_content_container">Disclose post content <div class="Switch__content" data-state="unchecked" id="disclose" style="width:30px;height:16px;background:#ccc"><input type="checkbox" role="switch"></div></div><div id="kinds"></div>
       <div data-e2e="aigc_container"><div class="Switch__content" data-state="unchecked" id="ai" style="width:30px;height:16px;background:#ccc"></div></div>`;
+    disclose.onclick = () => {
+      if (scene('no-brand')) return;
+      disclose.dataset.state = 'checked';
+      kinds.innerHTML = box('own', 'Your brand You are promoting yourself or your own business.', '') + box('paid', 'Branded content You are promoting another brand.', '');
+      own.onchange = () => { state.brand = own.checked; };
+    };
     ai.onclick = () => {
       dialog('<div role="dialog">Label this post?<button>Cancel</button><button>Turn on</button></div>');
       layer.querySelectorAll('button')[1].onclick = () => { state.ai = true; ai.dataset.state = 'checked'; close(); };
@@ -106,7 +135,7 @@ function wire() {
     layer.querySelectorAll('button')[1].onclick = async () => {
       const body = {
         photos, files: state.files.length, uploaded: state.uploaded, text: editor.innerText, linked: [...editor.querySelectorAll('b')].map(b => b.textContent), title: photos ? headline.value : '',
-        audience: state.audience, comments: $('#comments') ? comments.checked : true, reuse: $('#reuse') ? reuse.checked : true, ai: state.ai,
+        audience: state.audience, comments: $('#comments') ? comments.checked : true, reuse: $('#reuse') ? reuse.checked : true, ai: state.ai, brand: state.brand, paid: $('#paid') ? paid.checked : false, cover: state.cover,
       };
       const answer = await (await fetch('/tiktok/web/project/post/v1/?aid=1988', { method: 'POST', body: JSON.stringify(body) })).json();
       if (answer.status_code) { close(); toast.textContent = "Couldn't post the video"; return; }

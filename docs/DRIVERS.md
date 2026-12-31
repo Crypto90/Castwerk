@@ -73,6 +73,10 @@ Do not hide the automation and do not solve captchas. Raise `NeedsHuman`.
 reads what the page says without the words of the user, and `REFUSED` tells a named refusal from a vague error. Run the
 text through `close_lists` before typing it: a hashtag or name at the end leaves a list open that covers the button.
 
+A cover is optional: add `COVER` and `COVER_AT` to the options of the post type. `job.cover` is then a finished picture in the shape of
+the video, whichever of the two was used. A post is still a good post without it, so return a warning when the site does not take it. A label
+that is a rule of the platform is different: without it, raise `PageChanged`.
+
 ## Tests
 
 `tests/conftest.py` serves replica pages from `tests/replicas/` under the real addresses. A replica proves that the

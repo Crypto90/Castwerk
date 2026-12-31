@@ -599,3 +599,22 @@ async def test_a_comment_that_hangs_does_not_hide_the_post(make_job, samples):
     browsers = site(comment=(200, {"status": "ok"}, 60))
     result = await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options={"comment": "x"}))
     assert result.url and "comment" in result.warnings[0]
+
+
+async def test_a_reel_with_a_cover(make_job, samples):
+    browsers = site()
+    result = await publish(make_job("instagram", "reel", "Hallo", [samples / "tall.mp4"], cover=samples / "tall.jpg", browsers=browsers))
+    (sent,) = browsers.sent(CREATE)
+    assert sent["cover"] == "tall.jpg" and sent["files"] == ["tall.mp4"] and not result.warnings
+
+
+@pytest.mark.parametrize("scene", ["", "no-cover"])
+async def test_a_cover_that_is_not_taken_does_not_stop_the_reel(make_job, samples, tmp_path, monkeypatch, scene):
+    """The page says nothing about a picture it cannot use."""
+    monkeypatch.setattr(instagram, "COVER_SECONDS", 1)
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"no picture")
+    browsers = site(scene=scene)
+    result = await publish(make_job("instagram", "reel", "Hallo", [samples / "tall.mp4"], cover=broken, browsers=browsers))
+    (sent,) = browsers.sent(CREATE)
+    assert "cover" not in sent and [warning.startswith("The cover") for warning in result.warnings] == [True]
