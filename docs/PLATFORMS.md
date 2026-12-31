@@ -21,7 +21,7 @@ None has posted to a live account yet. “Evidence” says how well the steps ar
 | LinkedIn | website | medium | profile: other open projects; company page: own knowledge |
 | Ko-fi | website | medium | another open project, described as tested |
 | Snapchat | website | medium | mostly own knowledge |
-| Reddit | website | medium | weak, many steps from own knowledge |
+| Reddit | website | medium | form recorded from the real page in December 2026, the answer after sending from own knowledge |
 | X | website | high | a redesigned editor is being rolled out |
 | Twitch, TikTok story | app on a phone | medium | button names are guesses, positions from the original scripts |
 
@@ -32,6 +32,9 @@ more: a post costs $0.015, with a link $0.20. That is why Castwerk fills in the 
 
 **Reddit.** The free official interface accepts no new applications since the end of October 2026 and ends in March 2027.
 Reddit asks accounts that look automated to prove that a human is behind them. Many communities forbid advertising.
+Since December 2026 its page is one form for everything, and it can be sent as soon as it has a title. Castwerk therefore looks whether
+the link and every file really arrived, and posts nothing otherwise. The text goes in exactly as you type it. Switch on “Text is
+Markdown” for bold words, lists and links: Castwerk then uses Reddit's own Markdown editor.
 
 **Instagram.** Meta also has a free official interface. It needs your own Meta app, a professional account and a public
 address for your files, and it offers neither highlights nor link stickers. Castwerk does not need any of that.

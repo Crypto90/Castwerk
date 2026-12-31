@@ -4,6 +4,9 @@ Reddit closes its free programming interface in March 2027 and gives out no new 
 Reddit wants a human behind each post, so this account type starts in assist mode.
 
 The submit page is built from web components. Playwright looks into their open shadow roots by itself.
+
+Since December 2026 it is one form for everything: the tabs are gone, and a bar under the text adds a link, pictures or a video.
+That form can be sent as soon as it has a title, so the driver looks whether the link and the files really arrived.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from contextlib import suppress
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -34,11 +38,16 @@ CLEAR_NO = re.compile(
 UNCLEAR = re.compile(r"went wrong|unexpected|server|connection|schiefgelaufen|unerwartet|verbindung", re.I)
 
 WAIT = 120  # seconds for the answer to a sent post, one with files gets more
+SHOWN = 60  # seconds until the form shows a link or files that it was given
 
 OPTIONS = (
     Option("subreddit", "Community", required=True, max_length=60, help="Name without r/. For your own profile: u_yourname."),
     Option("title", "Title", required=True, max_length=300),
     Option("flair", "Flair", max_length=64, help="Exactly as the community calls it. Many communities demand one."),
+    Option(
+        "markdown", "Text is Markdown", kind="switch", default=False,
+        help="For **bold**, lists and [links](https://example.com). Without it, the text appears exactly as you type it.",
+    ),
     Option("nsfw", "Not safe for work (18+)", kind="switch", default=False),
     Option("spoiler", "Spoiler", kind="switch", default=False),
 )
@@ -131,13 +140,12 @@ async def publish(job: Job) -> Result:
     async with tab(job, f"https://www.reddit.com/r/{community}/submit?type={kind}") as web:
         await web.click_if("cookies")
         await web.find("title", 40)
-        await _choose_type(web, job, community)
+        one_form = await _choose_type(web, job, community)
         await web.fill("title", title)
         if job.post_type == "link":
-            await web.fill("link", job.link)
-            await web.page.keyboard.press("Tab")  # the address is checked when the field loses the focus
+            await _link(web, job, one_form)
         if job.files:
-            await web.upload("file", [file.path for file in job.files])
+            await _files(web, job, one_form)
         if text:
             await _write(web, job, text, warnings)
         await _tag(web, job, community, warnings)
@@ -148,22 +156,90 @@ async def publish(job: Job) -> Result:
         return Result(await _posted(web, community, title, before, started, WAIT * 10 if job.files else WAIT), warnings)
 
 
-async def _choose_type(web: Web, job: Job, community: str) -> None:
+async def _choose_type(web: Web, job: Job, community: str) -> bool:
+    """Returns whether this is the form without tabs."""
     name = f"tab_{job.post_type}"
-    if not await web.seen(name, 5):
-        return  # the address already asked for the right type
+    found = await web.first_of((name, "bar"), 8)
+    if not found:
+        return False  # the address already asked for the right type
+    if found == "bar":
+        if job.post_type != "text" and await _is_off(await web.find(_adds(job), 5)):
+            raise Rejected(f"r/{community} does not allow this type of post")
+        return True
     button = await web.find(name)
     if await button.is_disabled():
         raise Rejected(f"r/{community} does not allow this type of post")
     if await button.get_attribute("aria-selected") != "true":
         await button.click()
+    return False
+
+
+def _adds(job: Job) -> str:
+    """The button of the bar for what this post brings along."""
+    return "add_link" if job.post_type == "link" else f"add_{job.files[0].kind}"
+
+
+async def _is_off(button: Locator) -> bool:
+    return await button.evaluate("e => e.disabled === true || e.getAttribute('aria-disabled') === 'true'")
+
+
+async def _link(web: Web, job: Job, one_form: bool) -> None:
+    if not one_form:
+        await web.fill("link", job.link)
+        await web.page.keyboard.press("Tab")  # the address is checked when the field loses the focus
+        return
+    await web.click("add_link")
+    field = await web.find("link")
+    await field.fill(job.link)
+    # The form takes the address by itself and shows the page in place of the field. If not, it is asked to in two ways.
+    for key in ("Tab", "Enter"):
+        if await web.seen("link_shown", 3):
+            break
+        with suppress(PlaywrightError):  # the field is just going
+            await field.press(key, timeout=2000)
+    if not await web.seen("link_shown", SHOWN):
+        raise PageChanged("Reddit did not take the link into the form", hint=" ".join(await _messages(web, "problem")))
+    await web.gone("link_loading", SHOWN)  # some addresses have no preview
+
+
+async def _files(web: Web, job: Job, one_form: bool) -> None:
+    paths = [file.path for file in job.files]
+    if not one_form:
+        await web.upload("file", paths)
+        return
+    await web.upload(f"file_{job.files[0].kind}", paths)
+    clock = asyncio.get_running_loop().time
+    end = clock() + SHOWN
+    while (there := await _files_shown(web)) < len(paths):
+        await _stop_at_a_refused_file(web)
+        if clock() > end:
+            raise PageChanged(f"Reddit shows {there} of {len(paths)} files in the form", hint=" ".join(await _messages(web, "problem")))
+        await web.page.wait_for_timeout(500)
+
+
+async def _files_shown(web: Web) -> int:
+    """Several pictures stand in a row that says “Item 1 of 3”, in any language. A single file has no such row."""
+    if not await web.seen("files_shown"):
+        return 0
+    for text in await web.locate("files_count").all_text_contents():
+        if numbers := re.findall(r"\d+", text):
+            return max(map(int, numbers))
+    return 1
 
 
 async def _write(web: Web, job: Job, text: str, warnings: list[str]) -> None:
-    if job.post_type != "text" and not await web.seen("body", 5):
+    wanted = "body_markdown" if job.option("markdown", False) else "body"
+    editor = await web.first_of(("body", "body_markdown"), 20 if job.post_type == "text" else 5)
+    if not editor and job.post_type != "text":
         warnings.append(f"Reddit offered no field for the text in this {job.post_type} post, so it is missing.")
         return
-    await web.fill("body", text)
+    if editor and editor != wanted:  # Reddit has an editor for each, and may open the one that was used last
+        if wanted == "body":
+            await web.click("to_rich_text")
+        elif not await web.click_if("to_markdown"):
+            await web.click("bar_more")  # in a narrow window it is in the menu at the end of the bar
+            await web.click("to_markdown")
+    await web.fill(wanted, text)
 
 
 async def _tag(web: Web, job: Job, community: str, warnings: list[str]) -> None:
@@ -190,16 +266,34 @@ async def _tag(web: Web, job: Job, community: str, warnings: list[str]) -> None:
         raise PageChanged("the dialog for flair and tags did not close")
 
 
+# innerText does not look into shadow roots, where the name of a flair can stand.
+ALL_TEXT = """function text(e) {
+  if (e.nodeType === 3) return e.data
+  if (e.nodeType !== 1 || /^(style|script|svg)$/i.test(e.tagName)) return ''
+  const inside = e.shadowRoot ? e.shadowRoot.childNodes : e.tagName === 'SLOT' && e.assignedNodes().length ? e.assignedNodes() : e.childNodes
+  return [...inside].map(text).join(' ')
+}"""
+
+
 async def _choose_flair(web: Web, flair: str, community: str) -> None:
     await web.click_if("flair_all")
     await web.seen("flair_rows", 10)
     rows = web.locate("flair_rows").filter(visible=True)
-    names = [" ".join(name.split()) for name in await rows.all_inner_texts()]
+    names = [" ".join(name.split()) for name in await rows.evaluate_all(f"all => all.map({ALL_TEXT})")]
     lower = [name.lower() for name in names]
     if flair.lower() not in lower:
         known = ", ".join(name for name in names if name)[:300] or "none"
         raise Rejected(f"r/{community} has no flair called “{flair}”. It offers: {known}")
-    await rows.nth(lower.index(flair.lower())).click()
+    row = rows.nth(lower.index(flair.lower()))
+    tells = await rows.evaluate_all("all => all.some(e => e.hasAttribute('checked') || e.hasAttribute('aria-checked'))")
+    await row.click()
+    if not tells:
+        return  # nothing on this page says which one is chosen
+    for _ in range(10):
+        if await _is_on(row):
+            return
+        await web.page.wait_for_timeout(300)
+    raise PageChanged(f"the flair “{flair}” cannot be chosen in r/{community}")
 
 
 async def _is_on(switch: Locator) -> bool:
@@ -211,8 +305,7 @@ async def _ready(web: Web, seconds: float) -> Locator:
     await web.find("send", 30)
     end = asyncio.get_running_loop().time() + seconds
     while True:
-        if await web.seen("upload_error"):
-            raise Rejected(f"Reddit refused the file: {' '.join(await _messages(web, 'upload_error'))}")
+        await _stop_at_a_refused_file(web)
         try:
             return await web.enabled("send", 5)
         except PageChanged:
@@ -221,6 +314,11 @@ async def _ready(web: Web, seconds: float) -> Locator:
             if messages := await _messages(web, "problem"):
                 raise Rejected(f"Reddit does not accept the post: {' '.join(messages)[:300]}") from None
             raise
+
+
+async def _stop_at_a_refused_file(web: Web) -> None:
+    if await web.seen("upload_error"):
+        raise Rejected(f"Reddit refused the file: {' '.join(await _messages(web, 'upload_error'))}")
 
 
 async def _messages(web: Web, name: str) -> list[str]:

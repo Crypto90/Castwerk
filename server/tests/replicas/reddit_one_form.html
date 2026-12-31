@@ -1,0 +1,122 @@
+<!doctype html><meta charset="utf-8"><title>Submit to Reddit</title>
+<!-- The form since December 2026, built after a recording of the real one: no tabs, one bar under the text adds a link, pictures or a video. -->
+<style>[hidden]{display:none!important} post-composer-link-embed,rte-toolbar,post-composer-standalone-toolbar,r-post-media-input,shreddit-markdown-composer{display:block}
+  .bar>*{display:inline-block} #hovercard{position:absolute;background:#eee;z-index:5}</style>
+<r-post-composer-form id="post-submit-form"></r-post-composer-form>
+<div id="toasts"></div>
+<script>
+const $ = s => document.querySelector(s), sub = location.pathname.split('/')[2];
+const state = { files: [], link: '', flair: '', nsfw: false, spoiler: false, markdown: sub === 'startsinmarkdown' };
+const shadow = (el, html) => { const root = el.attachShadow({ mode: 'open' }); root.innerHTML = '<style>[hidden]{display:none!important}</style>' + html; return root; };
+const icon = name => `<svg icon-name="${name}" width="16" height="16"></svg>`;
+if (location.pathname.endsWith('/submit')) {
+  $('r-post-composer-form').innerHTML = `
+    <post-composer-title name="title"></post-composer-title>
+    <r-post-flairs-modal name="flair"></r-post-flairs-modal>
+    <faceplate-form-section id="media-section" hidden><r-post-media-input name="image" id="post-composer_media"></r-post-media-input></faceplate-form-section>
+    <faceplate-form-section id="link-section" hidden>
+      <div id="post-composer_link"><faceplate-textarea-input type="url" name="link"></faceplate-textarea-input></div>
+      <post-composer-link-embed id="post-composer_link-embed" hidden></post-composer-link-embed></faceplate-form-section>
+    <shreddit-composer name="body"><div slot="rte" id="rich" name="body" role="textbox" contenteditable="true" style="min-height:40px;border:1px solid"></div></shreddit-composer>
+    <r-form-validation-message hidden></r-form-validation-message>
+    <div id="post-composer-toolbar-portal"><rte-toolbar role="toolbar"></rte-toolbar></div>
+    <post-composer-standalone-toolbar hidden></post-composer-standalone-toolbar>
+    <r-post-form-submit-button id="submit-post-button"></r-post-form-submit-button>
+    <r-post-form-submit-button id="save-draft-button"></r-post-form-submit-button>`;
+  const title = shadow($('post-composer-title'), '<textarea name="title" maxlength="300"></textarea>').querySelector('textarea');
+  const link = shadow($('faceplate-textarea-input[name=link]'), '<label><textarea id="innerTextArea" name="link" disabled></textarea></label>').querySelector('textarea');
+  const composer = shadow($('shreddit-composer'), '<slot name="rte"></slot><shreddit-markdown-composer hidden></shreddit-markdown-composer>');
+  const markdown = shadow(composer.querySelector('shreddit-markdown-composer'), '<button title="Markdown-Hilfe">i</button><textarea></textarea><button aria-label="Zum Rich-Text-Editor wechseln">Aa</button>');
+  const bar = shadow($('rte-toolbar'), `<div class="bar"><slot name="responsive"></slot><button aria-label="Weitere Optionen">${icon('overflow-horizontal')}</button></div>
+    <div id="hovercard" role="dialog" hidden><rpl-menu-item role="menuitem" aria-label="Tabelle">Tabelle ${icon('table')}</rpl-menu-item><br>
+    <rpl-menu-item role="menuitem" aria-label="Zu Markdown wechseln">Zu Markdown wechseln ${icon('text-post')}</rpl-menu-item></div>`);
+  if (sub === 'nomarkdown') bar.querySelector('[aria-label*=Markdown]').remove();
+  // Hidden parts of the real form that look like the right ones: these inputs take files, and nothing comes of it.
+  const media = shadow($('r-post-media-input'), `<input hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime" multiple>
+    <edit-gallery-modal hidden><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif"></edit-gallery-modal><div id="fileInputInnerWrapper"></div>`);
+  for (const kind of ['link-embed', 'image', 'video', 'ama']) {
+    const button = document.createElement(`post-composer-toolbar-button-${kind}`), name = kind === 'link-embed' ? 'link' : kind;
+    button.slot = 'responsive';
+    $('rte-toolbar').append(button);
+    const file = { image: '<input type="file" accept="image/jpeg, image/png, image/webp, image/gif" data-media-type="image" multiple hidden>', video: '<input type="file" accept="video/mp4, video/quicktime" data-media-type="video" hidden>' }[kind] || '';
+    shadow(button, `${file}<button type="button" aria-disabled="${sub === 'textonly'}">${icon(name)}</button>`);
+  }
+  const alone = shadow($('post-composer-standalone-toolbar'), `${['link', 'image', 'video', 'ama'].map(n => `<button type="button" ${sub === 'textonly' ? 'disabled' : ''}>${icon(n)}</button>`).join('')}
+    <input type="file" data-media-type="image" multiple hidden><input type="file" data-media-type="video" hidden>`);
+  const send = shadow($('#submit-post-button'), '<button id="inner-post-submit-button" type="button" disabled>Posten</button>').querySelector('button');
+  shadow($('#save-draft-button'), '<button id="inner-save-draft-button" type="button">Entwurf speichern</button>').querySelector('button').onclick = () => { throw new Error('a draft was saved'); };
+
+  const refresh = () => {
+    send.disabled = !title.value.trim();  // the title alone is enough: the form does not wait for a link or files
+    $('#rich').hidden = state.markdown; composer.querySelector('shreddit-markdown-composer').hidden = !state.markdown;
+    $('#post-composer-toolbar-portal').hidden = state.markdown; $('post-composer-standalone-toolbar').hidden = !state.markdown;
+  };
+  title.oninput = refresh;
+  const openLink = () => { $('#link-section').hidden = false; link.disabled = false; };
+  $('post-composer-toolbar-button-link-embed').shadowRoot.querySelector('button').onclick = openLink;
+  alone.querySelector('button').onclick = openLink;
+  const takeLink = () => {
+    if (!/^https?:\/\/\w/.test(link.value) || sub === 'deaflink') return;
+    // The field gives way to a preview of the page at once. While that is loading, the link is not part of the post yet.
+    $('#post-composer_link').hidden = true; $('post-composer-link-embed').hidden = false;
+    $('post-composer-link-embed').innerHTML = '<faceplate-progress aria-label="Link-Vorschau wird geladen">…</faceplate-progress>';
+    setTimeout(() => {
+      state.link = link.value;
+      $('post-composer-link-embed').innerHTML = `<a data-link-embed-preview href="${link.value}">${link.value}</a>`;
+    }, 1500);
+  };
+  if (sub === 'slowlink') link.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); takeLink(); } };
+  else link.oninput = takeLink;
+
+  const take = files => setTimeout(() => {
+    if (sub === 'losesfiles') files = files.slice(0, -1);
+    if (files.some(f => f.name.startsWith('square'))) { $('#toasts').innerHTML = '<faceplate-toast>Dieses Dateiformat wird nicht unterstützt</faceplate-toast>'; return; }
+    state.files = files.map(f => f.name);
+    const shown = files.map(f => f.type.startsWith('video') ? '<video width="80" height="60"></video>' : [0, 1].map(() => `<img src="${URL.createObjectURL(f)}" width="40" height="30">`).join('')).join('');
+    const count = files.length > 1 ? `<faceplate-screen-reader-content aria-live="polite">Item 1 of ${files.length}</faceplate-screen-reader-content>` : '';
+    media.querySelector('#fileInputInnerWrapper').innerHTML = files.length ? `<faceplate-carousel>${count}${shown}</faceplate-carousel><button type="button">${icon('delete')}</button>` : '';
+    $('#media-section').hidden = !files.length;
+  }, 600);
+  for (const input of [...['image', 'video'].map(k => $(`post-composer-toolbar-button-${k}`).shadowRoot.querySelector('input')), ...alone.querySelectorAll('input')]) {
+    input.onchange = () => {
+      if (!input.closest('[hidden]:not(input)') && input.getRootNode().host.offsetParent === null) throw new Error('the hidden bar');
+      take([...input.files]);
+    };
+  }
+
+  const menu = bar.querySelector('#hovercard');
+  bar.querySelector('[aria-label="Weitere Optionen"]').onclick = () => { menu.hidden = !menu.hidden; };
+  menu.onclick = e => { menu.hidden = true; if (e.target.closest('[aria-label*=Markdown]')) { state.markdown = true; refresh(); } };
+  markdown.querySelector('[aria-label*=Rich]').onclick = () => { state.markdown = false; refresh(); };
+
+  const flairs = ['Kein Flair', 'Release', 'Frage', 'Bug', 'Showcase'];
+  const modal = shadow($('r-post-flairs-modal'), `<button id="reddit-post-flair-button" type="button">Flair und Kennzeichnungen hinzufügen</button><span id="reddit-post-flair-span" role="button" hidden></span>
+    <faceplate-dialog hidden><div role="dialog">${flairs.map((f, i) => `<faceplate-radio-input role="radio" name="flairId" ${i ? '' : 'aria-checked="true"'} ${i > 2 ? 'hidden' : ''}></faceplate-radio-input><br>`).join('')}
+    <button id="view-all-flairs-button" type="button">Alle Flairs ansehen</button>
+    <faceplate-switch-input name="isNsfw" role="switch">18+</faceplate-switch-input> <faceplate-switch-input name="isSpoiler" role="switch">Spoiler</faceplate-switch-input>
+    <button id="post-flair-modal-cancel-button" type="button">Abbrechen</button><button id="post-flair-modal-apply-button">Hinzufügen</button></div></faceplate-dialog>`);
+  const rows = [...modal.querySelectorAll('faceplate-radio-input')], dialog = modal.querySelector('faceplate-dialog');
+  // The name of a flair stands inside the row's own shadow root, where innerText does not look.
+  rows.forEach((row, i) => shadow(row, `${icon('radio-button')}<label><span>${flairs[i]}</span></label>`));
+  modal.addEventListener('click', e => {
+    const row = e.target.closest('faceplate-radio-input'), toggle = e.target.closest('faceplate-switch-input');
+    if (row && sub !== 'deafflair') { rows.forEach(r => r.removeAttribute('aria-checked')); row.setAttribute('aria-checked', 'true'); }
+    if (toggle) toggle.toggleAttribute('checked');
+    if (e.target.id === 'reddit-post-flair-button') dialog.hidden = false;
+    if (e.target.id === 'view-all-flairs-button') { rows.forEach(r => { r.hidden = false; }); e.target.hidden = true; }
+    if (e.target.id === 'post-flair-modal-apply-button') {
+      const chosen = rows.findIndex(r => r.getAttribute('aria-checked') === 'true'), [nsfw, spoiler] = [...modal.querySelectorAll('faceplate-switch-input')].map(s => s.hasAttribute('checked'));
+      Object.assign(state, { flair: chosen ? flairs[chosen] : '', nsfw, spoiler });
+      dialog.hidden = true;
+    }
+  });
+
+  send.onclick = () => {
+    if (title.value.includes('AUTOMOD')) { const m = $('r-form-validation-message'); m.hidden = false; m.textContent = 'Your post was blocked by AutoModerator.'; return; }
+    const body = state.markdown ? markdown.querySelector('textarea').value : $('#rich').innerText;
+    fetch('https://www.reddit.com/sent?' + new URLSearchParams({ body: JSON.stringify({ sub, title: title.value, body, link: state.link, files: state.files, markdown: state.markdown, flair: state.flair, nsfw: state.nsfw, spoiler: state.spoiler }) }))
+      .then(() => { location.href = `/r/${sub}/comments/abc123/slug/`; });
+  };
+  refresh();
+}
+</script>
