@@ -37,7 +37,7 @@ in one container, posts to 16 platforms by itself, and costs nothing: no subscri
 | Threads | post, thread, poll | website | automatic |
 | Pinterest | Pin | website | automatic |
 | X | post, thread, poll | website | you press the button |
-| Reddit | text, link, images or video, with flair | website | you press the button |
+| Reddit | text, link, images or video, with flair and Markdown | website | you press the button |
 | Ko-fi | short update, up to 8 images, blog post | website | you press the button |
 | LinkedIn | post, poll, document (PDF, or your pictures as its pages), on your profile or company page | website | you press the button |
 | Snapchat | public story, Spotlight | website | you press the button |

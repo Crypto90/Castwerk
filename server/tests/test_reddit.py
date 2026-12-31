@@ -5,7 +5,7 @@ import pytest
 from conftest import FakeBrowsers
 
 from castwerk.compose import check_target
-from castwerk.platforms.base import NeedsLogin, Rejected, StopBeforeSending
+from castwerk.platforms.base import NeedsLogin, PageChanged, Rejected, StopBeforeSending
 from castwerk.platforms.reddit import PLATFORM, community_name, publish
 
 PAGES = {"https://www.reddit.com/r/": "reddit.html", "https://www.reddit.com/sent": "reddit.html"}
@@ -182,3 +182,91 @@ async def test_signed_out(make_job):
     pages = {"https://www.reddit.com/r/": "302:https://www.reddit.com/login/?dest=x", "https://www.reddit.com/login": "reddit.html"}
     with pytest.raises(NeedsLogin):
         await publish(make_job("reddit", "text", "Hallo", title="T", options={"subreddit": "gaming"}, browsers=FakeBrowsers(pages)))
+
+
+# ---------------------------------------------------------------- the form since December 2026
+
+NEW_PAGES = {"https://www.reddit.com/r/": "reddit_one_form.html", "https://www.reddit.com/sent": "reddit_one_form.html"}
+RELEASE = "**Version 1.4** is out\n\n- one *thing*\n- [another](https://example.com/a)\n\nr/gaming"
+
+
+@pytest.fixture
+def one_form(make_job):
+    """The same as post(), but Reddit shows its new form: one page for all types, without tabs."""
+
+    async def run(kind, text="", files=(), title="Mein Titel", subreddit="gaming", link="", mode="auto", **options):
+        run.browsers = browsers = FakeBrowsers(NEW_PAGES)
+        run.job = job = make_job("reddit", kind, text, files, mode=mode, browsers=browsers, title=title, link=link, options={"subreddit": subreddit, **options})
+        result = await publish(job)
+        assert job.state["committed"] == 1 and len(sent(browsers)) == 1
+        return result, sent(browsers)[0]
+
+    return run
+
+
+async def test_new_form_text(one_form):
+    result, body = await one_form("text", "Hallo **du**\n\nzweiter Absatz")
+    assert result.url == "https://www.reddit.com/r/gaming/comments/abc123/" and not result.warnings
+    assert body["title"] == "Mein Titel" and body["body"].split() == ["Hallo", "**du**", "zweiter", "Absatz"] and not body["markdown"]
+
+
+@pytest.mark.parametrize("subreddit", ["gaming", "slowlink", "startsinmarkdown"])
+async def test_new_form_link(one_form, subreddit):
+    _, body = await one_form("link", "Dazu ein Text", link="https://example.com/a", subreddit=subreddit)
+    assert body["link"] == "https://example.com/a" and body["body"].strip() == "Dazu ein Text" and not body["markdown"]
+
+
+@pytest.mark.parametrize("subreddit", ["gaming", "startsinmarkdown"])
+@pytest.mark.parametrize("markdown", [False, True])
+async def test_new_form_pictures(one_form, samples, subreddit, markdown):
+    """The old field for files is still in the page. It takes them without a word, and the post would go out without its pictures."""
+    _, body = await one_form("media", RELEASE, [samples / "wide.jpg", samples / "tall.jpg"], subreddit=subreddit, markdown=markdown)
+    assert body["files"] == ["wide.jpg", "tall.jpg"] and body["markdown"] == markdown
+    assert body["body"].split() == RELEASE.split()
+
+
+async def test_new_form_one_picture_and_a_video(one_form, samples):
+    _, body = await one_form("media", files=[samples / "wide.jpg"])
+    assert body["files"] == ["wide.jpg"]
+    _, body = await one_form("media", files=[samples / "tall.mp4"])
+    assert body["files"] == ["tall.mp4"]
+
+
+async def test_new_form_flair_and_marks(one_form):
+    _, body = await one_form("text", RELEASE, markdown=True, flair="release", nsfw=True, spoiler=True)
+    assert (body["flair"], body["nsfw"], body["spoiler"]) == ("Release", True, True) and "\n- one *thing*\n" in body["body"]
+    _, body = await one_form("text", "Hallo", flair="Showcase")
+    assert body["flair"] == "Showcase"
+
+
+@pytest.mark.parametrize(("subreddit", "kind", "files", "extra", "words"), [
+    ("deaflink", "link", (), {"link": "https://example.com/a"}, "did not take the link"),
+    ("losesfiles", "media", ("wide.jpg", "tall.jpg"), {}, "1 of 2"),
+    ("gaming", "media", ("square.png",), {}, "0 of 1"),
+    ("nomarkdown", "text", (), {"text": RELEASE, "markdown": True}, "to markdown"),
+    ("deafflair", "text", (), {"text": "Hallo", "flair": "Release"}, "cannot be chosen"),
+])
+async def test_new_form_never_sends_without_what_belongs_to_the_post(one_form, samples, monkeypatch, subreddit, kind, files, extra, words):
+    monkeypatch.setattr("castwerk.platforms.reddit.SHOWN", 4)
+    with pytest.raises(PageChanged, match=words) as wrong:
+        await one_form(kind, files=[samples / name for name in files], subreddit=subreddit, **extra)
+    assert one_form.job.state["committed"] == 0 and ("Dateiformat" in wrong.value.hint) == (files == ("square.png",))
+
+
+async def test_new_form_refusals(one_form, samples):
+    for kind, more in (("media", {"files": [samples / "wide.jpg"]}), ("link", {"link": "https://example.com/a"})):
+        with pytest.raises(Rejected, match="does not allow"):
+            await one_form(kind, subreddit="textonly", **more)
+    with pytest.raises(Rejected, match="Kein Flair, Release, Frage, Bug, Showcase"):
+        await one_form("text", "Hallo", flair="Kunst")
+    assert one_form.job.state["committed"] == 0
+    with pytest.raises(Rejected, match="AutoModerator"):
+        await one_form("text", "Hallo", title="AUTOMOD")
+
+
+@pytest.mark.parametrize("mode", ["assist", "rehearse"])
+async def test_new_form_never_sends_by_itself(one_form, samples, mode):
+    with pytest.raises(StopBeforeSending) as stop:
+        await one_form("media", RELEASE, [samples / "wide.jpg"], mode=mode, markdown=True, flair="Release")
+    assert stop.value.shot and not sent(one_form.browsers) and one_form.job.state["committed"] == 0
+    assert bool(one_form.browsers.left_open) == (mode == "assist")
