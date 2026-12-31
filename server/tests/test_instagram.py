@@ -34,7 +34,7 @@ async def test_photo_with_everything(make_job, samples):
     assert sent["files"] == ["square.png"] and sent["crop"] == "Original"
     assert [line.strip() for line in sent["caption"].splitlines() if line.strip()] == ["Heute live! 🎮", "#gaming", "Zeile @freund"]
     assert sent["alts"] == ["Ein Testbild"] and sent["location"] == ""
-    assert not sent["threads"] and not sent["ai"]
+    assert not sent["threads"] and not sent["facebook"] and not sent["ai"]
     path, data = next(entry for entry in browsers.posted if entry[0].startswith(COMMENT))
     assert path == f"{COMMENT}31/add/" and parse_qs(data) == {"comment_text": ["#erster & mehr"]}
 
@@ -42,10 +42,10 @@ async def test_photo_with_everything(make_job, samples):
 async def test_carousel_keeps_the_order(make_job, samples):
     browsers = site(scene="no-menu")
     files = [File(samples / "wide.jpg", "image", "eins"), File(samples / "wide.mp4", "video"), File(samples / "square.png", "image")]
-    result = await publish(make_job("instagram", "carousel", "Drei", files, browsers=browsers, options={"threads": True, "ai_label": True}))
+    result = await publish(make_job("instagram", "carousel", "Drei", files, browsers=browsers, options={"threads": True, "facebook": True, "ai_label": True}))
     (sent,) = browsers.sent(CREATE)
     assert sent["files"] == ["wide.jpg", "wide.mp4", "square.png"] and sent["alts"] == ["eins", ""]
-    assert sent["threads"] and sent["ai"]
+    assert sent["threads"] and sent["facebook"] and sent["ai"]
     assert result.url.endswith("/p/ABC/") and not result.warnings
 
 
@@ -86,29 +86,32 @@ async def test_extras_do_not_fail_the_post(make_job, samples):
 
 
 @pytest.mark.parametrize("scene", ["", "sections"])
-async def test_switches(make_job, samples, scene):
+@pytest.mark.parametrize("options", [{"ai_label": True}, {"facebook": True}, {"threads": True}])
+async def test_switches(make_job, samples, scene, options):
     """They may hide in closed sections of the form."""
     browsers = site(scene=scene)
-    await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options={"ai_label": True}))
+    result = await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options=options))
     (sent,) = browsers.sent(CREATE)
-    assert sent["ai"] and not sent["threads"]
+    assert (sent["ai"], sent["facebook"], sent["threads"]) == tuple(key in options for key in ("ai_label", "facebook", "threads")) and not result.warnings
 
 
-async def test_an_account_that_shares_everything_on_threads(make_job, samples):
+@pytest.mark.parametrize("shared", [(), ("Facebook",), ("Threads", "Facebook")])
+async def test_an_account_that_shares_everything_elsewhere(make_job, samples, shared):
     """The answer is only about this post. The setting of the account stays as it is."""
-    browsers = site(scene="asks-threads")
-    result = await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers))
+    browsers = site(scene="asks")
+    job = make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options={name.lower(): True for name in shared})
+    result = await publish(job)
     (sent,) = browsers.sent(CREATE)
-    assert sent["threads_answer"] == "Don't share this post" and not sent["threads"] and not result.warnings
-    browsers = site(scene="asks-threads")
-    await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options={"threads": True}))
-    (sent,) = browsers.sent(CREATE)
-    assert "threads_answer" not in sent and sent["threads"]
+    assert sent.get("answers", {}) == {name: "Don't share this post" for name in ("Threads", "Facebook") if name not in shared} and not result.warnings
+    assert (sent["threads"], sent["facebook"]) == ("Threads" in shared, "Facebook" in shared)
 
 
 @pytest.mark.parametrize(
     ("scene", "options", "text"),
-    [("no-ai", {"ai_label": True}, "AI label"), ("stuck-threads", {}, "off Threads"), ("odd-threads", {}, "off Threads")],
+    [
+        ("no-ai", {"ai_label": True}, "AI label"), ("stuck-threads", {}, "off Threads"), ("odd-threads", {}, "off Threads"),
+        ("stuck-facebook", {}, "off Facebook"), ("odd-facebook", {}, "off Facebook"),
+    ],
 )
 async def test_a_promise_that_cannot_be_kept_stops_the_post(make_job, samples, scene, options, text):
     browsers = site(scene=scene)
@@ -116,6 +119,16 @@ async def test_a_promise_that_cannot_be_kept_stops_the_post(make_job, samples, s
     with pytest.raises(PageChanged, match=text):
         await publish(job)
     assert not browsers.sent(CREATE) and job.state["committed"] == 0
+
+
+@pytest.mark.parametrize("share", [False, True])
+async def test_an_account_without_facebook(make_job, samples, share):
+    """The name in the caption is not a sign that the form could share the post."""
+    browsers = site(scene="only-threads")
+    job = make_job("instagram", "post", "Mehr auf Facebook · heute", [samples / "wide.jpg"], browsers=browsers, options={"facebook": share})
+    result = await publish(job)
+    assert not browsers.sent(CREATE)[0]["threads"]
+    assert ["Facebook" in warning for warning in result.warnings] == [True] * share and any("no switch for Facebook" in line for line in job.lines) != share
 
 
 @pytest.mark.parametrize("share", [False, True])
