@@ -83,8 +83,8 @@
     "xpath=//label[normalize-space(.)='Stitch']/following-sibling::div//input"
   ],
   "brand_switch": "[data-e2e=\"disclose_content_container\"] [class*=\"Switch__content\"], [data-e2e=\"disclose_content_container\"] [role=\"switch\"]",
-  "brand_choice": "xpath=//label[starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke')]",
-  "brand_box": "xpath=//label[starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke')]//input[@type='checkbox']",
+  "brand_choice": "xpath=//*[count(.//input[@type='checkbox'])=1 and (starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke'))]",
+  "brand_box": "xpath=//*[count(.//input[@type='checkbox'])=1 and (starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke'))]//input",
   "ai_switch": "[data-e2e=\"aigc_container\"] [class*=\"Switch__content\"], [data-e2e=\"aigc_container\"] [role=\"switch\"]",
   "ai_confirm": "[role=\"dialog\"] >> role=button[name=/^(turn on|einschalten|aktivieren)$/i]",
 

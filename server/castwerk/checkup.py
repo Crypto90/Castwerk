@@ -426,6 +426,8 @@ class Checkup:
                 options[option.key] = [f"Answer {number}" for number in range(1, option.min_items + 1)]
             elif option.key == "cover_at":
                 options[option.key] = 1  # the form for it is a part of its own on every site
+            elif option.key == "own_brand":
+                options[option.key] = True  # a promotion does not go out without it, and it lies where TikTok folds the form away
             elif option.key == "visibility" and kind.leaves and any(value == "private" for value, _ in option.choices):
                 options[option.key] = "private"  # what stays behind must not be seen by anybody
             elif option.required and option.key != "title" and not option.default and not options.get(option.key):
