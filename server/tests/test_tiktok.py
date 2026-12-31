@@ -336,9 +336,10 @@ async def test_hashtags_in_a_text_from_right_to_left(make_job, samples):
 
 async def test_the_older_form_of_the_checkboxes(make_job, samples):
     browsers = Studio(scene="boxes-apart")
-    await publish(make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], options={"comments": False, "reuse": False}, browsers=browsers))
+    options = {"comments": False, "reuse": False, "own_brand": True}
+    await publish(make_job("tiktok", "video", "Hallo", [samples / "tall.mp4"], options=options, browsers=browsers))
     [body] = sent(browsers)
-    assert (body["comments"], body["reuse"]) == (False, False)
+    assert (body["comments"], body["reuse"], body["brand"], body["paid"]) == (False, False, True, False)
 
 
 @pytest.mark.parametrize(("post_type", "name"), [("video", "tall.mp4"), ("photos", "tall.jpg")])

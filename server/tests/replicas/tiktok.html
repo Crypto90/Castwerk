@@ -46,7 +46,7 @@ function chosen(files) {
     <aside>Preview <div><b>@tester</b><p id="preview"></p></div></aside>
     <div id="covers"></div>
     <div data-e2e="video_visibility_container"><button role="combobox" id="audience">Everyone</button><div id="choices"></div></div>
-    <div id="more" role="button">Show more</div><div id="extra"></div>
+    <div id="more" role="button">Show more</div><div id="extra" hidden></div>
     <button data-e2e="post_video_button" data-disabled="true" aria-disabled="true" id="post"><div>Post</div></button><div id="toast"></div>`;
   dialog('');
   layer.innerHTML = '<div data-floating-ui-portal><div class="TUXModal-overlay cover"><div>New editing features added<button>Got it</button></div></div></div>';
@@ -108,7 +108,8 @@ function wire() {
     choices.innerHTML = '<div role="option">Everyone</div><div role="option">Friends<br>Followers you follow back</div><div role="option">Only you</div>';
     for (const o of choices.children) o.onclick = () => { state.audience = audience.textContent = o.firstChild.textContent; choices.innerHTML = ''; };
   };
-  more.onclick = () => {
+  // Since the end of December 2026 all of this is part of the page from the start, only folded away. Before, a click created it.
+  const fill = () => {
     // Since December 2026 the box lies inside its label. Before, it stood next to it.
     const box = (id, text, on = 'checked') => scene('boxes-apart') ? `<div><label>${text}</label><div><input type="checkbox" ${on} id="${id}"></div></div>`
       : `<label class="Checkbox__root"><div class="Checkbox__inputWrapper"><input type="checkbox" ${on} id="${id}"></div><span>${text}</span></label>`;
@@ -118,13 +119,21 @@ function wire() {
     disclose.onclick = () => {
       if (scene('no-brand')) return;
       disclose.dataset.state = 'checked';
-      kinds.innerHTML = box('own', 'Your brand You are promoting yourself or your own business.', '') + box('paid', 'Branded content You are promoting another brand.', '');
+      // The words stand next to the label of the box, and that has none itself.
+      const line = (id, text) => scene('boxes-apart') ? box(id, text, '') : `<div class="text-container"><div class="title-line">${box(id, '', '')}<span>${text}</span></div></div>`;
+      kinds.innerHTML = line('own', 'Your brand') + line('paid', 'Branded content');
       own.onchange = () => { state.brand = own.checked; };
     };
     ai.onclick = () => {
       dialog('<div role="dialog">Label this post?<button>Cancel</button><button>Turn on</button></div>');
       layer.querySelectorAll('button')[1].onclick = () => { state.ai = true; ai.dataset.state = 'checked'; close(); };
     };
+  };
+  if (!scene('boxes-apart')) fill();
+  more.onclick = () => {
+    if (!extra.innerHTML) fill();
+    extra.hidden = !extra.hidden;
+    more.textContent = extra.hidden ? 'Show more' : 'Show less';
   };
   post.onclick = () => {
     fetch('https://www.tiktok.com/pressed');

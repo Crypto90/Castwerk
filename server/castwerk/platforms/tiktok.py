@@ -326,7 +326,8 @@ async def _set_audience(web: Web, job: Job, wanted: str) -> None:
 
 
 async def _show_more(web: Web, name: str) -> bool:
-    if not await web.locate(name).count():
+    """What is folded away can be part of the page already, but nothing can be clicked in there before it is open."""
+    if not await web.locate(name).filter(visible=True).count():
         await web.click_if("show_more", 2)
         await web.page.wait_for_timeout(600)
     return bool(await web.locate(name).count())
