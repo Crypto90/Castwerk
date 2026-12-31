@@ -112,7 +112,7 @@ def check_target(db: Database, post: dict, account: dict, post_type: str, option
             errors.append(f"{option.label} is too long (limit {option.max_length})")
         elif option.choices and value not in (None, "") and value not in [choice for choice, _ in option.choices]:
             errors.append(f"{option.label}: “{value}” is not a valid choice")
-        elif option.kind == "switch" and value not in (None, "", True, False):  # “false” as a text would count as yes
+        elif option.kind == "switch" and value not in (None, "") and not isinstance(value, bool):  # “false” as a text would count as yes
             errors.append(f"{option.label} has to be true or false")
     if driver.platform.method == "browser" and not kind.method and account["status"] != "connected":
         notes.append("sign in to this account first")
