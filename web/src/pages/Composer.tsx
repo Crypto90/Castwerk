@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { post as send, put } from '../api'
-import { Choices, Dropzone, GoneTile, pages, Tile, useFiles } from '../Dropzone'
-import { fileAddress } from '../installation'
+import { Choices, Dropzone, GoneTile, Tile, useFiles } from '../Dropzone'
 import { t, type Text } from '../language'
-import { holdsLink, withScheme } from '../link'
+import { withScheme } from '../link'
 import { ProjectSelect, useFinisher, useUsualProject } from '../members'
+import { PostPreview } from '../Preview'
 import { go } from '../route'
 import { filesIn, useStore } from '../store'
-import { example, useLive } from '../stream'
+import { useLive } from '../stream'
 import { addDays, clockTime, dayKey, deviceZone, sameClock, showMoment, toUtc, zoneName } from '../time'
 import type { Account, Brand, Check, LiveState, Media, Option, Options, Post, PostType } from '../types'
 import { answersOf, Badge, Empty, Field, Icon, OptionFields, Segmented, Sheet, Switch } from '../ui'
@@ -389,7 +389,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
               <button className="btn" disabled={busy || waiting} onClick={() => save('draft')}>{t('Save as draft')}</button>
             </div>
           </section>
-          {active && activeType ? <Preview pick={active} type={activeType} draft={{ ...draft, link }} live={draft.when === 'live' ? live : undefined} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
+          {active && activeType ? <PostPreview key={keyOf(active)} account={store.account(active.account_id)!} type={activeType} text={draft.text} title={draft.title} link={link} media={draft.media} options={active.options} live={draft.when === 'live' ? live : undefined} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
         </aside>
       </div>
       {library && <LibrarySheet brand={brand.id} chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}
@@ -679,61 +679,4 @@ function Tailor({ post, brand, pick, type, draft, onChange, onAlt, platformName,
       {library && <LibrarySheet brand={brand} chosen={files ?? draft.media} onClose={() => setLibrary(false)} onChange={(media) => onChange({ ...options, media })} />}
     </>
   )
-}
-
-function Preview({ pick, type, draft, live }: { pick: Pick; type: PostType; draft: Draft; /** Only for a post that waits for the stream */ live?: LiveState }) {
-  const store = useStore()
-  const account = store.account(pick.account_id)!
-  const [page, setPage] = useState(0)
-  const ids = ownMedia(pick) ?? draft.media
-  const files = type.rule.max_count ? ids.map((id) => store.file(id)).filter((item) => item !== undefined) : []
-  const item = files[Math.min(page, files.length - 1)]
-  const written = [(pick.options.text as string | undefined) ?? draft.text, (pick.options.title as string) || draft.title, String(pick.options.question ?? ''), draft.link]
-  const [text, title, question, link] = written.map((part) => example(part, live))
-  const hasTitle = type.options.some((option) => option.key === 'title')
-  const answers = type.options.some((option) => option.kind === 'answers') ? answersOf(pick.options).filter((answer) => answer.trim()).map((answer) => example(answer, live)) : []
-  const filled = [text, title, question, link].join() !== written.join()
-  const frame = item && shape(type, item, (pick.options.fit as string) || 'auto', files[0])
-  return (
-    <section className="phone" aria-label={t('Preview')}>
-      <div className="head">
-        <Badge platform={store.platform(account.platform)} size={30} />
-        <div className="grow"><div className="clip" style={{ fontWeight: 650 }}>{account.handle || account.label}</div><div className="small muted">{type.label}</div></div>
-      </div>
-      {item && frame && (
-        <div className="frame" style={{ aspectRatio: String(frame.aspect), width: `min(100%, calc(44dvh * ${frame.aspect}))`, marginInline: 'auto' }}>
-          {frame.how === 'blur' && <img className="blur" src={fileAddress(item.id, 'thumb')} alt="" />}
-          {item.kind === 'video'
-            ? <video key={item.id} className={frame.how === 'crop' ? 'fill' : ''} src={fileAddress(item.id, 'file')} poster={fileAddress(item.id, 'thumb')} controls muted playsInline preload="none" />
-            : <img className={frame.how === 'crop' ? 'fill' : ''} src={fileAddress(item.id, item.kind === 'document' ? 'thumb' : 'file')} alt="" />}
-          {item.kind === 'document' && <span className="pages">{pages(item)}</span>}
-          {frame.aspect < 0.65 && item.kind === 'image' && <div className="safe" title={t('Buttons of the app cover the area above and below')} />}
-          {files.length > 1 && <button type="button" className="pages" style={{ border: 0 }} onClick={() => setPage((page + 1) % files.length)}>{Math.min(page, files.length - 1) + 1} / {files.length}</button>}
-        </div>
-      )}
-      {(hasTitle && title) || ((type.max_text > 0 || type.needs_text) && text) || link ? (
-        <div className="copy" style={{ paddingTop: item ? 12 : 0 }}>
-          {hasTitle && title && <b style={{ display: 'block' }}>{title}</b>}
-          {(type.max_text > 0 || type.needs_text) && text}
-          {link && !holdsLink(text, link) && <span style={{ display: 'block', color: 'var(--signal-text)' }}>{link}</span>}
-        </div>
-      ) : !item && !answers.length && <div className="copy muted">{t('Nothing to show yet.')}</div>}
-      {answers.length > 0 && question && <div className="copy" style={{ paddingTop: 12 }}><b>{question}</b></div>}
-      {answers.length > 0 && <ul className="poll">{answers.map((answer, index) => <li key={index}>{answer}</li>)}</ul>}
-      {filled && <p className="copy small muted" style={{ paddingTop: 8 }}>{t('With an example instead of your real stream')}</p>}
-    </section>
-  )
-}
-
-/** The same decision the server makes when it prepares the file. */
-function shape({ rule }: PostType, item: Media, fit: string, first = item): { aspect: number; how: 'keep' | 'blur' | 'crop' } {
-  const aspect = item.width / item.height || 1
-  if (item.kind === 'document') return { aspect, how: 'keep' }
-  if (rule.alike && item !== first) {
-    const goal = shape({ rule } as PostType, first, 'auto').aspect
-    return Math.abs(aspect / goal - 1) <= 0.01 || fit === 'none' ? { aspect, how: 'keep' } : { aspect: goal, how: fit === 'crop' ? 'crop' : 'blur' }
-  }
-  const fits = (!rule.min_aspect || aspect >= rule.min_aspect * 0.99) && (!rule.max_aspect || aspect <= rule.max_aspect * 1.01)
-  if (fits || fit === 'none') return { aspect, how: 'keep' }
-  return { aspect: rule.target_aspect || (rule.min_aspect && aspect < rule.min_aspect ? rule.min_aspect : rule.max_aspect), how: fit === 'crop' ? 'crop' : 'blur' }
 }
