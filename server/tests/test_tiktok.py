@@ -88,6 +88,20 @@ async def test_wrong_suggestion_does_not_change_the_text(make_job, samples):
     assert body["text"].split() == ["Hallo", "#gam", "Zeile", "zwei"] and body["linked"] == []
 
 
+PARAGRAPHS = "A line of its own\n\nThe first. It has two sentences.\n\nThe second.\n\nThe third: a link, example.com\n\n#gaming #live #unknown #gaming #live"
+
+
+@pytest.mark.parametrize("scene", ["", "swallows", "takes-back"])
+async def test_an_editor_that_is_still_busy(make_job, samples, scene):
+    """Everything arrives, in the order and with the empty lines it had."""
+    browsers = Studio(scene=scene)
+    job = make_job("tiktok", "video", PARAGRAPHS, [samples / "tall.mp4"], browsers=browsers)
+    await publish(job)
+    [body] = sent(browsers)
+    assert [line.strip() for line in body["text"].split("\n") if line.strip()] == [line for line in PARAGRAPHS.split("\n") if line]
+    assert body["linked"] == ["#gaming", "#live", "#gaming", "#live"]
+
+
 async def test_photos(make_job, samples):
     browsers = Studio()
     job = make_job(
