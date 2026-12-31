@@ -100,6 +100,19 @@ function wire() {
       for (const item of list.children) { item.onmousedown = e => e.preventDefault(); item.onclick = () => take(item.firstChild.textContent.slice(1)); }
     }, 150);
   });
+  // The real editor draws a new line or a hashtag with a delay. What arrives in the meantime is lost as a whole, or shows up and goes away again.
+  let drawn = 0;
+  const busy = () => { drawn = Date.now() + 250; };
+  editor.addEventListener('keydown', e => { if (e.key === 'Enter') setTimeout(busy); });
+  editor.addEventListener('beforeinput', e => {
+    if (e.inputType !== 'insertText') return;
+    if (Date.now() < drawn && scene('swallows')) e.preventDefault();
+    else if (Date.now() < drawn && scene('takes-back')) {
+      const line = getSelection().focusNode, was = line.textContent;
+      setTimeout(() => { line.textContent = was; if (!was) line.innerHTML = '<br>'; getSelection().selectAllChildren(line); getSelection().collapseToEnd(); }, 90);
+    }
+    if (/^#\S+$/.test(e.data || '')) busy();
+  });
   editor.addEventListener('keydown', e => {
     if (e.key === 'Enter' && list.children.length) { e.preventDefault(); take(list.querySelector('.fresh') ? typed()[1] : 'gamingsetup'); }
     if (e.key === 'Escape') list.innerHTML = '';

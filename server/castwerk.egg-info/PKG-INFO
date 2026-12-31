@@ -1,0 +1,23 @@
+Metadata-Version: 2.4
+Name: castwerk
+Version: 0.2.0
+Summary: Your own self-hosted social media broadcasting station
+License-Expression: Apache-2.0
+Requires-Python: >=3.12
+Requires-Dist: fastapi==0.168.4
+Requires-Dist: uvicorn[standard]==0.58.0
+Requires-Dist: pydantic<2.15,>=2.12.5
+Requires-Dist: httpx==0.29.0
+Requires-Dist: playwright==1.66.1
+Requires-Dist: cryptography==51.0.1
+Requires-Dist: pillow-heif==1.9.0
+Requires-Dist: pypdfium2==5.16.0
+Requires-Dist: uiautomator2==3.15.2
+Requires-Dist: tzdata
+Provides-Extra: instagram
+Requires-Dist: instagrapi==3.2.26; extra == "instagram"
+Provides-Extra: dev
+Requires-Dist: pytest; extra == "dev"
+Requires-Dist: pytest-asyncio; extra == "dev"
+Requires-Dist: pytest-xdist; extra == "dev"
+Requires-Dist: ruff; extra == "dev"

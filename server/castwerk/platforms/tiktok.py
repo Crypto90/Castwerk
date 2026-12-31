@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -248,49 +249,93 @@ def _bare(text: str) -> str:
     return re.sub(r"[\s\u200b\ufeff]+", "", text).casefold()
 
 
+def _tags(text: str) -> list[str]:
+    """Without the space between them, two hashtags would be none."""
+    return [tag for tag in TAG.findall(re.sub(r"[\u200b\ufeff]", "", text).casefold()) if tag != "\n"]
+
+
+def _is_leftward(text: str) -> bool:
+    return any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in text)
+
+
 async def _write_caption(web: Web, job: Job, text: str) -> None:
     """Replace the file name that TikTok fills in. When picking hashtags spoils the text, write it again without."""
     editor = await web.find("caption" if await web.seen("caption") else "any_editor")
-    leftward = any(unicodedata.bidirectional(letter) in ("R", "AL") for letter in text)  # the arrow keys go the other way then
-    for link_tags in (True, False):
+    for link_tags, pace in ((True, 150), (True, 600), (False, 600)):
         await editor.focus()  # hints cover the editor, so a click could hit the wrong thing
         await web.page.keyboard.press("ControlOrMeta+a")
         await web.page.keyboard.press("Delete")
-        plain = []
-        after_tag = False
-        for part in TAG.split(text):
-            if part == "\n":
-                if await web.seen("suggestions"):
-                    await web.page.keyboard.press("Escape")  # Enter would pick an entry of the open list
-                await web.page.keyboard.press("Enter")
-            elif link_tags and TAG.fullmatch(part):
-                after_tag = await _pick_tag(web, editor, part)
-                if not after_tag:
-                    plain.append(part)
-                continue
-            elif part:
-                # “#live.”: take the space behind the tag out again. Directly after the tag, the text would become a part of it.
-                if after_tag and part[0] != " " and not leftward:
-                    await web.page.keyboard.insert_text(part[0])
-                    for key in ("ArrowLeft", "Backspace", "ArrowRight"):
-                        await web.page.keyboard.press(key)
-                    part = part[1:]
-                elif after_tag and part[0] == " ":
-                    part = part[1:]
-                if part:
-                    await web.page.keyboard.insert_text(part)
-            after_tag = False
+        plain = await _write(web, editor, text, link_tags, pace)
         await web.page.wait_for_timeout(500)
-        if _bare(await editor.inner_text()) == _bare(text):
+        shown = await editor.inner_text()
+        if plain is not None and _bare(shown) == _bare(text) and (_is_leftward(text) or _tags(shown) == _tags(text)):
             if plain or (not link_tags and TAG.search(text.replace("\n", " "))):
                 job.log(f"TikTok did not link these hashtags: {' '.join(plain) or 'all'}", "warning")
             return
+        job.log("The text did not arrive completely in the TikTok editor", "warning")
     raise PageChanged("the text did not arrive in the TikTok editor")
 
 
-async def _pick_tag(web: Web, editor: Locator, tag: str) -> bool:
-    """A hashtag only becomes a link when it is taken from the list that opens while typing it."""
-    await web.page.keyboard.type(tag, delay=90)
+async def _write(web: Web, editor: Locator, text: str, link_tags: bool, pace: int) -> list[str] | None:
+    """The hashtags that did not become a link, or None as soon as the editor holds something else than what was written."""
+    keyboard = web.page.keyboard
+    leftward = _is_leftward(text)  # the arrow keys go the other way then
+    plain, after_tag, written = [], False, ""
+    for part in (TAG if link_tags else re.compile(r"(\n)")).split(text):
+        if part == "\n":
+            if await web.seen("suggestions"):
+                await keyboard.press("Escape")  # Enter would pick an entry of the open list
+            await keyboard.press("Enter")
+            await web.page.wait_for_timeout(pace)
+        elif link_tags and TAG.fullmatch(part):
+            linked = await _pick_tag(web, editor, written, part, pace)
+            if linked is None:
+                return None
+            if not linked:
+                plain.append(part)
+            after_tag, written = linked, written + part
+            continue
+        elif part:
+            rest = part
+            # “#live.”: take the space behind the tag out again. Directly after the tag, the text would become a part of it.
+            if after_tag and part[0] != " " and not leftward:
+                if not await _arrives(web, editor, written, part[0], pace, keyboard.insert_text):
+                    return None
+                for key in ("ArrowLeft", "Backspace", "ArrowRight"):
+                    await keyboard.press(key)
+                rest = part[1:]
+            elif after_tag and part[0] == " ":
+                rest = part[1:]
+            if rest and not await _arrives(web, editor, written + part[: len(part) - len(rest)], rest, pace, keyboard.insert_text):
+                return None
+        after_tag = False
+        written += part
+    return plain
+
+
+async def _arrives(web: Web, editor: Locator, written: str, part: str, pace: int, write: Callable[[str], Awaitable[None]]) -> bool:
+    """While the editor still draws a new line or a hashtag, it loses what comes next, or shows it and takes it away again."""
+    before, after = _bare(written), _bare(written + part)
+    for _ in range(4):
+        await write(part)
+        looks = 0
+        for _ in range(5):
+            await web.page.wait_for_timeout(pace)
+            shown = await editor.inner_text()
+            now = _bare(shown)
+            looks = looks + 1 if now == after and (part.strip() or shown[-1:].isspace()) else 0
+            if looks == 2:
+                return True
+        if now != before:
+            return False
+    return False
+
+
+async def _pick_tag(web: Web, editor: Locator, written: str, tag: str, pace: int) -> bool | None:
+    """A hashtag only becomes a link when it is taken from the list that opens while typing it. None when it did not arrive."""
+    if not await _arrives(web, editor, written, tag[0], pace, web.page.keyboard.type):
+        return None
+    await web.page.keyboard.type(tag[1:], delay=90)
     if await web.click_if("suggestion", SUGGESTION_SECONDS, tag=tag[1:]):
         await web.page.wait_for_timeout(300)
     else:
@@ -299,10 +344,15 @@ async def _pick_tag(web: Web, editor: Locator, tag: str) -> bool:
         await web.page.wait_for_timeout(400)
         if (await editor.inner_text()).endswith("\n"):
             await web.page.keyboard.press("Backspace")
-            return False
-    if not (await editor.inner_text())[-1:].isspace():
+            await web.page.wait_for_timeout(pace)
+            return False if _bare(await editor.inner_text()) == _bare(written + tag) else None
+    for _ in range(4):
+        now = await editor.inner_text()
+        if now[-1:].isspace():
+            return True if _bare(now) == _bare(written + tag) else None
         await web.page.keyboard.insert_text(" ")
-    return True
+        await web.page.wait_for_timeout(pace)
+    return None
 
 
 async def _set_audience(web: Web, job: Job, wanted: str) -> None:
