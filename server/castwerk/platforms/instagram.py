@@ -47,9 +47,16 @@ POLL_PLACE = {"x": 0.5, "y": 0.63, "width": 0.7, "height": 0.3}
 LINK_ABOVE_POLL = {"y": 0.26}
 LOOKS, PAUSE = 4, 5  # how often to look for the poll in the story, and the seconds before each time
 
+# Where the website can share a post as well, by the key of the option.
+ELSEWHERE = {"threads": "Threads", "facebook": "Facebook"}
+
 EXTRAS = (
     Option("comment", "First comment", kind="textarea", max_length=2200, help="Posted right after the post, for example for hashtags."),
     Option("threads", "Also share on Threads", kind="switch", default=False, help="Leave it off if you also post to Threads with Castwerk."),
+    Option(
+        "facebook", "Also share on Facebook", kind="switch", default=False,
+        help="On the Facebook account that is linked with Instagram. Leave it off if you also post to Facebook with Castwerk.",
+    ),
     Option("ai_label", "Label as made with AI", kind="switch", default=False),
 )
 
@@ -216,15 +223,17 @@ async def _extras(web: Web, job: Job) -> list[str]:
         warnings.append("The image descriptions could not be added.")
     elif any(len(alt) > ALT for alt in alts):
         warnings.append(f"Instagram takes {ALT} characters per description, so a longer one was cut.")
-    wanted = {"threads_switch": bool(job.option("threads", False)), "ai_label_switch": bool(job.option("ai_label", False))}
+    wanted = {f"{key}_switch": bool(job.option(key, False)) for key in (*ELSEWHERE, "ai_label")}
     works, mentioned = await _switches(web, wanted)
-    if not works.get("threads_switch"):
-        if wanted["threads_switch"]:
-            warnings.append("“Also share on Threads” could not be switched on.")
-        elif mentioned or "threads_switch" in works:
-            raise PageChanged("could not make sure that this post stays off Threads", hint="The form mentions Threads, but the switch was not found or did not react.")
+    for key, name in ELSEWHERE.items():
+        if works.get(f"{key}_switch"):
+            continue
+        if wanted[f"{key}_switch"]:
+            warnings.append(f"“Also share on {name}” could not be switched on.")
+        elif key in mentioned or f"{key}_switch" in works:
+            raise PageChanged(f"could not make sure that this post stays off {name}", hint=f"The form mentions {name}, but the switch was not found or did not react.")
         else:
-            job.log("Instagram shows no switch for Threads here, so there is nothing that could share the post")
+            job.log(f"Instagram shows no switch for {name} here, so there is nothing that could share the post")
     if not works.get("ai_label_switch"):
         if wanted["ai_label_switch"]:
             raise PageChanged("the AI label could not be switched on")
@@ -253,12 +262,12 @@ async def _describe(web: Web, alts: list[str]) -> bool:
         return False
 
 
-async def _switches(web: Web, wanted: dict[str, bool]) -> tuple[dict[str, bool], bool]:
+async def _switches(web: Web, wanted: dict[str, bool]) -> tuple[dict[str, bool], set[str]]:
     """Bring switches into the wanted position, also those in closed sections of the form.
 
-    Returns for every switch that exists whether it worked, and whether anything on the form is about Threads.
+    Returns for every switch that exists whether it worked, and which of the other sites the form mentions.
     """
-    works, mentioned = {}, False
+    works, mentioned = {}, set()
     sections = web.locate("section").filter(visible=True)
     for number in range(-1, await sections.count()):
         if number >= 0 and works.keys() != wanted.keys():
@@ -266,7 +275,7 @@ async def _switches(web: Web, wanted: dict[str, bool]) -> tuple[dict[str, bool],
         for name in wanted.keys() - works.keys():
             if await web.locate(name).count():
                 works[name] = await _switch(web, name, wanted[name])
-        mentioned = mentioned or bool(await web.locate("threads_row").filter(visible=True).count())
+        mentioned |= {key for key in ELSEWHERE if await web.locate(f"{key}_row").filter(visible=True).count()}
     for name in works:  # opening a section must not have changed what was set before
         if await web.locate(name).count():
             works[name] = await _switch(web, name, wanted[name])
@@ -297,8 +306,8 @@ async def _switch(web: Web, name: str, wanted: bool) -> bool:
             if await switch.evaluate(state) != wanted:
                 await switch.evaluate("e => e.click()")
                 await web.page.wait_for_timeout(500)
-                # Accounts that share everything on Threads are asked: only this post, or all of them from now on?
-                if name == "threads_switch" and not wanted and await web.click_if("threads_only_this", 2):
+                # Accounts that share everything on Threads or Facebook are asked: only this post, or all of them from now on?
+                if name != "ai_label_switch" and not wanted and await web.click_if("only_this_post", 2):
                     await web.page.wait_for_timeout(500)
         return all([await switch.evaluate(state) == wanted for switch in switches])
     except PlaywrightError:

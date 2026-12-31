@@ -64,20 +64,24 @@ function crop(files) {
 function caption() {
   $('#body').innerHTML = `<div contenteditable="true" role="textbox" data-lexical-editor="true" aria-label="Write a caption..." style="min-height:40px;white-space:pre-wrap"></div>
     <input placeholder="Add location" id="location"><div id="rows">
-    <div id="sharing"><div><span>Share on Threads</span><input type="checkbox" id="threads" role="switch" checked></div></div>
+    <div id="sharing"><div><span>Share on Threads</span><input type="checkbox" id="threads" role="switch" checked></div>
+      <div><div><span>Tessa Tester</span><div><span>Facebook</span> · <span>Friends</span></div></div><input type="checkbox" id="facebook" role="switch" checked></div></div>
     <div id="advanced"><div><span>Add AI label</span><div role="switch" aria-checked="false" id="ai" onclick="ai.setAttribute('aria-checked', ai.getAttribute('aria-checked') !== 'true')">o</div></div></div></div>
     <div role="button" id="access"><span>Accessibility</span></div><div id="alts"></div>`;
   if (scene.startsWith('two-ai')) $('#rows').insertAdjacentHTML('afterbegin', `<div><div><span>${scene === 'two-ai' ? 'Translate your voice with Meta AI into other languages' : 'Label for voices of Meta AI'}</span>
     <div role="switch" aria-checked="false" id="voice" onclick="voice.setAttribute('aria-checked', 'true')">o</div></div></div>`);
   if (scene === 'no-threads') $('#sharing').remove();
   if (scene === 'odd-threads') $('#sharing').innerHTML = '<div><span>Share on Threads</span><div id="odd">on</div></div>';
-  if (scene === 'stuck-threads') $('#threads').onclick = () => false;
-  if (scene === 'asks-threads') $('#threads').onchange = () => {  // an account that shares all its posts
-    const e = overlay('<h2>Stop sharing to Threads?</h2><button>Don\'t share this post</button><button>Stop sharing all posts</button><button>Cancel</button>');
+  if (scene === 'odd-facebook') $('#facebook').outerHTML = '<div id="odd">on</div>';
+  if (scene === 'only-threads') $('#facebook').parentElement.remove();
+  if (scene.startsWith('stuck-')) $(scene.replace('stuck-', '#')).onclick = () => false;
+  if (scene === 'asks') for (const name of ['Threads', 'Facebook']) $(`#${name.toLowerCase()}`).onchange = ({ target }) => {  // an account that shares all its posts
+    if (target.checked) return;
+    const e = overlay(`<h2>Stop sharing to ${name}?</h2><button>Don't share this post</button><button>Stop sharing all posts</button><button>Cancel</button>`);
     $('#editor').setAttribute('aria-hidden', 'true');
     e.querySelectorAll('button').forEach((b, n) => b.onclick = () => {
-      state.threads_answer = b.textContent; e.remove(); $('#editor').removeAttribute('aria-hidden');
-      if (n === 2) $('#threads').checked = true;
+      (state.answers = state.answers || {})[name] = b.textContent; e.remove(); $('#editor').removeAttribute('aria-hidden');
+      if (n === 2) target.checked = true;
     });
   };
   if (scene === 'no-ai') $('#advanced').remove();
@@ -86,6 +90,7 @@ function caption() {
     b.setAttribute('role', 'button'); b.innerHTML = `<span>${name}</span>`; box.replaceChildren(b);
     b.onclick = () => { n++; if (n > 1 && n % 2 === 0) box.append(...rows); else rows.forEach(r => r.remove()); };
     hidden[id] = rows[0].querySelector('[role=switch]');
+    if (rows[1]) hidden.facebook = rows[1].querySelector('[role=switch]');
   }
   let presses = 0;
   $('#access').onclick = () => { if (++presses === 2) $('#alts').innerHTML = state.files.filter(f => /jpg|png/.test(f)).map(() => '<input placeholder="Write alt text...">').join(''); };
@@ -93,7 +98,7 @@ function caption() {
 }
 async function share() {
   const body = JSON.stringify({ ...state, clicks: ++state.clicks, caption: $('[contenteditable]').innerText, location: $('#location').value,
-    voice: $('#voice')?.getAttribute('aria-checked'), threads: ($('#threads') || hidden['#sharing'])?.checked, ai: ($('#ai') || hidden['#advanced'])?.getAttribute('aria-checked') === 'true', alts: [...document.querySelectorAll('#alts input')].map(e => e.value) });
+    voice: $('#voice')?.getAttribute('aria-checked'), threads: ($('#threads') || hidden['#sharing'])?.checked, facebook: ($('#facebook') || hidden.facebook)?.checked, ai: ($('#ai') || hidden['#advanced'])?.getAttribute('aria-checked') === 'true', alts: [...document.querySelectorAll('#alts input')].map(e => e.value) });
   $('._ac76').innerHTML = ''; $('#body').innerHTML = '<div role="heading">Sharing</div>';
   for (let i = 0; i < 5; i++) {
     const reply = await fetch('/api/v1/media/configure_to_test/', { method: 'POST', body }).catch(() => ({ ok: false, text: () => '{}' }));
