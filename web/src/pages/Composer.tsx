@@ -134,7 +134,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
   useEffect(() => {
     if (!targets.length) return setChecks([])
     const there = (files: number[]) => files.filter((file) => !store.gone(file))
-    const known = targets.map((target) => ({ ...target, options: { ...target.options, ...(ownMedia(target) ? { media: there(ownMedia(target)!) } : {}), ...(target.options.cover ? { cover: there([target.options.cover as number])[0] } : {}) } }))
+    const known = targets.map((target) => ({ ...target, options: { ...target.options, ...(ownMedia(target) ? { media: there(ownMedia(target)!) } : {}), ...(ownCover(target) ? { cover: there([ownCover(target)!])[0] } : {}) } }))
     let current = true
     const timer = setTimeout(() => {
       send<Check[]>('/check', { title: draft.title, text: draft.text, link, media: there(draft.media), targets: known, action: draft.when })
@@ -165,7 +165,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
 
   const checkOf = (pick: Pick): Check | undefined => {
     const found = checks.find((check) => check.account_id === pick.account_id && check.post_type === pick.post_type)
-    if (![...(ownMedia(pick) ?? draft.media), ...filesIn({ cover: pick.options.cover })].some(store.gone)) return found
+    if (![...(ownMedia(pick) ?? draft.media), ...filesIn({ cover: ownCover(pick) })].some(store.gone)) return found
     return { ...pick, errors: [t('a file of this post is not there any more, take it out'), ...(found?.errors ?? [])], notes: found?.notes ?? [] }
   }
   const errors = picks.flatMap((pick) => (checkOf(pick)?.errors ?? []).map((error) => ({ pick, text: `${store.account(pick.account_id)?.label}: ${error}` })))
@@ -474,6 +474,7 @@ const described = (alt: Record<string, string>) => (Object.values(alt).some(Bool
 
 /** The files chosen for one account only. An empty list means that it gets none, nothing means the files of the post. */
 const ownMedia = (pick: Pick) => pick.options.media as number[] | undefined
+const ownCover = (pick: Pick) => pick.options.cover as number | undefined
 
 /** Puts an uploaded file where it belongs. */
 function attach(draft: Draft, { pick, done }: Upload): Draft {
