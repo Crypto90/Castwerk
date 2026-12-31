@@ -424,6 +424,8 @@ class Checkup:
         for option in kind.options:
             if option.kind == "answers" and option.required:
                 options[option.key] = [f"Answer {number}" for number in range(1, option.min_items + 1)]
+            elif option.key == "cover_at":
+                options[option.key] = 1  # the form for it is a part of its own on every site
             elif option.key == "visibility" and kind.leaves and any(value == "private" for value, _ in option.choices):
                 options[option.key] = "private"  # what stays behind must not be seen by anybody
             elif option.required and option.key != "title" and not option.default and not options.get(option.key):
@@ -446,6 +448,7 @@ class Checkup:
             account=account, secrets=self.vault.open(account["secrets"]), post_type=kind.key, text=TEXT if kind.max_text else "", title=TITLE,
             link=LINK if kind.needs_link else "", options=options, files=files, config=self.publisher.config, browsers=self.browsers,
             phone=self.publisher.phone, mode="rehearse", log=log, _commit=never, _uncommit=lambda: None,
+            cover=await self.publisher.cover(kind, {"cover_at": options.get("cover_at")}, files),
         )
 
     async def _media(self, kind: PostType) -> list[dict]:

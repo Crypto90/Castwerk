@@ -10,6 +10,8 @@ import json
 import re
 import time
 from contextlib import suppress
+from dataclasses import replace
+from pathlib import Path
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Locator
@@ -19,6 +21,7 @@ from ..media import MediaRule
 from ..web import Web, tab
 from ._page import REFUSED, close_lists, length, letters, listen, messages
 from .base import (
+    COVER_AT,
     Driver,
     DriverError,
     Job,
@@ -44,6 +47,7 @@ ABANDONED = re.compile(r"abandon|(could ?n.t|could not|cannot|can.t) be processe
 BROKEN = re.compile(r"(upload|processing)[^.]*fail|fail[^.]*upload|(hochladen|upload|verarbeitung)[^.]*(fehlgeschlagen|abgebrochen)", re.I)
 WINDOW_SECONDS = 25  # how long Studio may take to show its upload window
 UPLOAD_SECONDS = 45 * 60
+THUMBNAIL_SECONDS = 30  # how long Studio may take for a thumbnail
 EDITOR_SECONDS = 20  # how long the parts of the editor for posts may take to appear
 WAIT = 90  # seconds for a word about the post
 LOOK = 15  # seconds until the new post shows the answers of its poll
@@ -90,6 +94,11 @@ VIDEO_OPTIONS = (
     Option("playlist", "Playlist", help="The exact name of a playlist you already have."),
     Option("kids", "Made for kids", kind="switch", default=False, help="Only for videos aimed at children: comments are then switched off."),
     Option("ai", "Realistic content made or changed with AI", kind="switch", default=False, help="YouTube requires this note for realistic AI content."),
+    Option(
+        "cover", "Thumbnail", kind="picture",
+        help="A picture from the media library. It gets the shape of the video. YouTube only takes one from channels with a confirmed phone number.",
+    ),
+    replace(COVER_AT, label="Thumbnail from the video"),
 )
 
 
@@ -339,7 +348,29 @@ async def _describe(web: Web, job: Job, title: str, description: str, tags: str)
         # The note is a rule of YouTube, so a video without it must not go out.
         await _show_more(web, "ai_yes")
         await _tick(web, "ai_yes", 5)
+    if job.cover and (reason := await _choose_thumbnail(web, job.cover)) is not None:
+        warnings.append(f"The thumbnail could not be set: {reason}" if reason else "The thumbnail could not be set, so YouTube chooses one.")
     return warnings
+
+
+async def _choose_thumbnail(web: Web, thumbnail: Path) -> str | None:
+    """Returns None when Studio has taken it, else what it says about it."""
+    async def chosen() -> int:
+        return await web.locate("thumbnail_menu").filter(visible=True).count()
+
+    try:
+        before = await chosen()
+        await web.upload("thumbnail_file", [thumbnail], THUMBNAIL_SECONDS)
+        for _ in range(THUMBNAIL_SECONDS * 2):
+            await web.page.wait_for_timeout(500)
+            said = " ".join(" ".join(await web.locate("thumbnail_error").filter(visible=True).all_inner_texts()).split())
+            if said:
+                return said[:200]
+            if await chosen() > before and not await web.seen("thumbnail_busy"):
+                return None
+    except (PageChanged, PlaywrightError):
+        pass
+    return ""
 
 
 async def _show_more(web: Web, name: str) -> None:

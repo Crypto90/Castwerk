@@ -66,12 +66,41 @@
     ":not([contenteditable], [contenteditable] *):text-is(\"Show more\")",
     ":not([contenteditable], [contenteditable] *):text-is(\"Mehr anzeigen\")"
   ],
-  "comments_box": "xpath=//label[normalize-space(.)='Comment' or normalize-space(.)='Kommentar' or normalize-space(.)='Kommentare']/following-sibling::div//input",
-  "reuse_box": "xpath=//label[normalize-space(.)='Reuse of content' or normalize-space(.)='Wiederverwendung von Inhalten']/following-sibling::div//input",
-  "duet_box": "xpath=//label[normalize-space(.)='Duet' or normalize-space(.)='Duett']/following-sibling::div//input",
-  "stitch_box": "xpath=//label[normalize-space(.)='Stitch']/following-sibling::div//input",
+  "comments_box": [
+    "xpath=//label[normalize-space(.)='Comment' or normalize-space(.)='Kommentar' or normalize-space(.)='Kommentare']//input[@type='checkbox']",
+    "xpath=//label[normalize-space(.)='Comment' or normalize-space(.)='Kommentar' or normalize-space(.)='Kommentare']/following-sibling::div//input"
+  ],
+  "reuse_box": [
+    "xpath=//label[normalize-space(.)='Reuse of content' or normalize-space(.)='Wiederverwendung von Inhalten']//input[@type='checkbox']",
+    "xpath=//label[normalize-space(.)='Reuse of content' or normalize-space(.)='Wiederverwendung von Inhalten']/following-sibling::div//input"
+  ],
+  "duet_box": [
+    "xpath=//label[normalize-space(.)='Duet' or normalize-space(.)='Duett']//input[@type='checkbox']",
+    "xpath=//label[normalize-space(.)='Duet' or normalize-space(.)='Duett']/following-sibling::div//input"
+  ],
+  "stitch_box": [
+    "xpath=//label[normalize-space(.)='Stitch']//input[@type='checkbox']",
+    "xpath=//label[normalize-space(.)='Stitch']/following-sibling::div//input"
+  ],
+  "brand_switch": "[data-e2e=\"disclose_content_container\"] [class*=\"Switch__content\"], [data-e2e=\"disclose_content_container\"] [role=\"switch\"]",
+  "brand_choice": "xpath=//label[starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke')]",
+  "brand_box": "xpath=//label[starts-with(normalize-space(.), 'Your brand') or starts-with(normalize-space(.), 'Deine Marke') or starts-with(normalize-space(.), 'Eigene Marke') or starts-with(normalize-space(.), 'Ihre Marke')]//input[@type='checkbox']",
   "ai_switch": "[data-e2e=\"aigc_container\"] [class*=\"Switch__content\"], [data-e2e=\"aigc_container\"] [role=\"switch\"]",
   "ai_confirm": "[role=\"dialog\"] >> role=button[name=/^(turn on|einschalten|aktivieren)$/i]",
+
+  "cover_shown": "[data-e2e=\"cover_container\"] img",
+  "cover_edit": [
+    "[data-e2e=\"cover_container\"] [class*=\"edit-container\"]",
+    "[data-e2e=\"cover_container\"] :text-matches(\"^(edit cover|(titelbild|cover) bearbeiten)$\", \"i\")"
+  ],
+  "cover_window": "[role=\"dialog\"]:has([class*=\"ImageUpload\"], input[type=\"file\"])",
+  "cover_file": "[role=\"dialog\"] input[type=\"file\"][accept*=\"image\"]",
+  "cover_taken": [
+    "[role=\"dialog\"] [class*=\"ImageUpload__preview\"]",
+    "[role=\"dialog\"] [aria-label=\"Uploaded cover image\"]"
+  ],
+  "cover_save": "[role=\"dialog\"]:has([class*=\"ImageUpload\"], input[type=\"file\"]) >> role=button[name=/^(save|speichern)$/i]",
+  "cover_cancel": "[role=\"dialog\"]:has([class*=\"ImageUpload\"], input[type=\"file\"]) >> role=button[name=/^(cancel|abbrechen)$/i]",
 
   "send": [
     "button[data-e2e=\"post_video_button\"]",

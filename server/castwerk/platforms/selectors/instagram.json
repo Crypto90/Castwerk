@@ -32,6 +32,8 @@
     "[role=dialog] [role=button]:has(svg[aria-label=\"Crop portrait icon\"])",
     "[role=dialog] >> role=button[name=/^9:16/]"
   ],
+  "cover_file": "[role=dialog] input[type=file][accept*=\"image/jpeg\"]:not([accept*=\"video\"])",
+  "cover_preview": "[role=dialog] video + [style*=\"background-image\"]",
   "next": "[role=dialog] >> role=button[name=/^(Next|Weiter)$/i]",
   "caption": [
     "[role=dialog] [contenteditable=true][role=textbox][data-lexical-editor=true]",

@@ -165,3 +165,24 @@ def test_no_text_takes_long(config, key):
 
             assert not explodes(check, 50_000), (kind.key, unit)
     db.close()
+
+
+@pytest.mark.parametrize(("platform", "post_type"), [("instagram", "reel"), ("tiktok", "video"), ("youtube", "video"), ("youtube", "short")])
+@pytest.mark.parametrize(("options", "words"), [
+    ({"cover": 1}, ""), ({"cover": 2}, "has to be a picture"), ({"cover": 99}, "the cover was deleted"), ({"cover": None, "cover_at": ""}, ""),
+    ({"cover_at": 0}, ""), ({"cover_at": 2.9}, ""), ({"cover_at": " 9,99 "}, ""), ({"cover_at": 10}, "shorter than the second"),
+    ({"cover_at": "2:30"}, "has to be a number"), ({"cover_at": -1}, "has to be a number"), ({"cover": 1, "cover_at": "2:30"}, ""),
+])
+def test_the_cover_of_a_video(check, platform, post_type, options, words):
+    errors = check(platform, post_type, {"title": "Hi", **options}, files=["film"])
+    assert words in " ".join(errors) if words else errors == []
+
+
+def test_only_videos_have_a_cover(check):
+    assert check("instagram", "post", {"cover": 99, "cover_at": "x"}, files=["photo"]) == []
+
+
+@pytest.mark.parametrize("value", ["true", 1])
+def test_the_note_about_the_own_brand_is_a_switch(check, value):
+    assert check("tiktok", "video", {"own_brand": True}, files=["film"]) == []
+    assert len(check("tiktok", "video", {"own_brand": value}, files=["film"])) == 1

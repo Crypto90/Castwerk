@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { get, signedOut } from './api'
 import { settle } from './installation'
 import { resume } from './uploads'
-import type { Account, Brand, Me, Media, Platform, Post, Role, Settings, State } from './types'
+import type { Account, Brand, Me, Media, Options, Platform, Post, Role, Settings, State } from './types'
 
 type Data = {
   platforms: Platform[]
@@ -60,7 +60,9 @@ async function loadMedia(pages: number): Promise<Pick<Data, 'media' | 'older'>> 
   }
 }
 
-export const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => (target.options.media as number[] | undefined) ?? [])]
+/** What the options of one account use of the library: its own files, and the cover of its video. */
+export const filesIn = ({ media, cover }: Options) => [...((media as number[] | undefined) ?? []), ...(cover ? [cover as number] : [])]
+export const filesOf = (post: Post) => [...post.media, ...post.targets.flatMap((target) => filesIn(target.options))]
 
 const Context = createContext<Store | null>(null)
 

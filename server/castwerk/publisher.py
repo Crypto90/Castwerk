@@ -32,6 +32,7 @@ import httpx
 
 from . import clock, live
 from .browser import BrowserError, Browsers
+from .compose import NO_SECOND
 from .config import Config
 from .db import Database
 from .events import Bus
@@ -49,6 +50,7 @@ from .platforms.base import (
     Rejected,
     Result,
     StopBeforeSending,
+    cover_second,
 )
 from .vault import Vault
 
@@ -220,7 +222,8 @@ class Publisher:
             kind = driver.platform.type(target["post_type"]) if driver else None
             if kind:
                 try:
-                    await self._files(kind, driver.platform.options(kind, _loads(target["account_options"]), target["options"]), target["media"], early=True)
+                    options = driver.platform.options(kind, _loads(target["account_options"]), target["options"])
+                    await self.cover(kind, target["options"], await self._files(kind, options, target["media"], early=True))
                 except (MediaError, OSError) as error:  # it is reported when the post is due, the file may be replaced until then
                     LOG.info("the files of target %s cannot be converted yet: %s", target["id"], error)
 
@@ -469,6 +472,21 @@ class Publisher:
             return [File(await self.pipeline.bind([file.path for file in files], rule), "document")]
         return files
 
+    async def cover(self, kind, options: dict, files: list[File]) -> Path | None:
+        """The picture that stands for the video. ``options`` are those of the post: the account has no say in which file is used."""
+        if not kind.covered or not files or files[0].kind != "video":
+            return None
+        if options.get("cover"):
+            item = self.db.one("SELECT * FROM media WHERE id=?", options["cover"])
+            if item is None or item["kind"] != "image":
+                raise MediaError("the cover of this post was deleted from the media library")
+            return await self.pipeline.cover(files[0].path, item)
+        try:
+            second = cover_second(options)
+        except ValueError as error:
+            raise MediaError(NO_SECOND) from error
+        return None if second is None else await self.pipeline.moment(files[0].path, second)
+
     async def _job(self, target: dict, account: dict, post: dict, driver, mode: str) -> Job:
         kind = driver.platform.type(target["post_type"])
         if kind is None:
@@ -491,7 +509,7 @@ class Publisher:
             title=target["options"].get("title") or post["title"], link=target["options"].get("link") or post["link"],
             options=options, files=files, config=self.config, browsers=self.browsers, phone=self.phone, mode=mode,
             log=lambda message, level="info", shot="": self.log(target_id, message, level, shot),
-            _commit=commit, _uncommit=uncommit,
+            _commit=commit, _uncommit=uncommit, cover=await self.cover(kind, target["options"], files),
         )
 
     async def _execute(self, target_id: int, mode: str) -> None:

@@ -79,6 +79,10 @@ def read_options(pairs, kinds):
                 if text.lower() not in ("true", "false"):
                     sys.exit(f"--option {name} is a switch, use {name}=true or {name}=false")
                 options[name] = text.lower() == "true"
+            elif option and option["kind"] == "picture":
+                if not text.isdecimal():
+                    sys.exit(f"--option {name} takes the id of a picture in the media library")
+                options[name] = int(text)
             elif option and option["kind"] == "answers":  # one --option for each answer of a poll
                 options.setdefault(name, []).append(text)
             elif option or name in COMMON:

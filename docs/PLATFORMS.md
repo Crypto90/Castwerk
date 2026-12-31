@@ -35,12 +35,16 @@ Reddit asks accounts that look automated to prove that a human is behind them. M
 
 **Instagram.** Meta also has a free official interface. It needs your own Meta app, a professional account and a public
 address for your files, and it offers neither highlights nor link stickers. Castwerk does not need any of that.
-Since December 2025 a post or reel takes 5 hashtags instead of 30, so Castwerk stops at 5.
+Since December 2025 a post or reel takes 5 hashtags instead of 30, so Castwerk stops at 5. The page does not say when it cannot use the
+cover of a reel. Castwerk looks at the preview, and tells you when it did not change.
 
 **YouTube.** The official interface is free too, but needs your own Google project. Castwerk works without it. Links in
-descriptions of Shorts are not clickable, and videos above 15 minutes need a channel with a confirmed phone number.
+descriptions of Shorts are not clickable, and videos above 15 minutes need a channel with a confirmed phone number. So do thumbnails of
+your own, for Shorts too.
 
 **TikTok.** The official posting interface rejects tools for personal use, so its Studio page is the free way.
+A post that promotes yourself, your own project or your own business has to be marked. Castwerk does that with “Promotes your own brand”, and
+posts nothing when the mark cannot be set. It does not offer the mark for paid partnerships with others.
 
 **Twitch.** In October 2026 Twitch moved clips into “Stream Recaps”. Reports differ on what is left of stories. If your
 app no longer offers them, this post type cannot work, for the original scripts just as little as for Castwerk.

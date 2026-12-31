@@ -29,7 +29,8 @@ python examples/post.py --list
 python examples/post.py --to 3:story --to 5:short --file clip.mp4 --text "Live now!" --wait
 ```
 
-Add options with `--option NAME=VALUE`. A value is a text, a switch takes `true` or `false`, and `media` and `alt` take JSON.
+Add options with `--option NAME=VALUE`. A value is a text, a switch takes `true` or `false`, and `media` and `alt` take JSON, and `cover` the id
+of a picture that is in the media library already.
 For a poll, repeat the option for each answer:
 
 ```bash
@@ -91,7 +92,7 @@ stays empty, and a long title is cut where the text would not fit otherwise.
 | Field | Meaning |
 |---|---|
 | `targets` | One entry per account and post type. `GET /api/accounts` and `GET /api/platforms` list what exists. |
-| `targets[].options` | Options of the post type, for example `subreddit` for Reddit; `python examples/post.py --list` shows them. Also `text`, `title`, `link` and `media` to use something else for this account (`"media": []` = no files here), `fit` (`auto`, `blur`, `crop`, `none`), `alt` (`{"12": "A cat"}`) and `mode` (`auto`, `assist`). A poll has its `answers` here (`["Yes", "No"]`), and `text` is the question. |
+| `targets[].options` | Options of the post type, for example `subreddit` for Reddit; `python examples/post.py --list` shows them. Also `text`, `title`, `link` and `media` to use something else for this account (`"media": []` = no files here), `fit` (`auto`, `blur`, `crop`, `none`), `alt` (`{"12": "A cat"}`) and `mode` (`auto`, `assist`). A poll has its `answers` here (`["Yes", "No"]`), and `text` is the question. Reels, TikTok videos and YouTube videos take `cover`, the id of a picture in the media library, or `cover_at`, the second of the video to show (`2.5`). |
 | `action` | `now`, `schedule` (needs `scheduled_at`), `queue` (next free posting time), `live` (when your stream starts) or `draft` (default) |
 | `on_live` | For `live`: `always` (default) or `once`, only the next stream |
 | `scheduled_at` | `2027-01-15T18:00` is your local time as set in Castwerk. `2027-01-15T17:00Z` is UTC. |

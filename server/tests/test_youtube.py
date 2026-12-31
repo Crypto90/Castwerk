@@ -422,3 +422,21 @@ def test_a_poll_takes_no_files():
 def test_the_notes_tell_about_germany():
     notes = {kind["key"]: kind["note"] for kind in PLATFORM.public()["types"]}
     assert ["not available in Germany" in notes[key] and "not certain" in notes[key] for key in ("community", "poll", "video")] == [True, True, False]
+
+
+@pytest.mark.parametrize(("post_type", "video", "picture"), [("video", "wide.mp4", "wide.jpg"), ("short", "tall.mp4", "tall.jpg")])
+async def test_a_thumbnail(make_job, samples, post_type, video, picture):
+    browsers = Tube()
+    result = await publish(make_job("youtube", post_type, "Hallo", [samples / video], cover=samples / picture, browsers=browsers))
+    assert sent(browsers)[0]["thumbnail"] == picture and not result.warnings
+
+
+@pytest.mark.parametrize(("name", "warning"), [
+    ("broken.jpg", "The thumbnail could not be set: File is corrupted"), ("stuck.jpg", "The thumbnail could not be set, so YouTube chooses one."),
+])
+async def test_a_thumbnail_that_is_not_taken_does_not_stop_the_video(make_job, samples, tmp_path, monkeypatch, name, warning):
+    monkeypatch.setattr(youtube, "THUMBNAIL_SECONDS", 2)
+    (tmp_path / name).write_bytes(b"no picture")
+    browsers = Tube()
+    result = await publish(make_job("youtube", "short", "Hallo", [samples / "tall.mp4"], cover=tmp_path / name, browsers=browsers))
+    assert "thumbnail" not in sent(browsers)[0] and result.warnings == [warning]

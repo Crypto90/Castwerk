@@ -194,7 +194,8 @@ async def test_nothing_of_another_project_gets_into_a_post(office):
     for part, code in (
         ({"targets": [mine, {"account_id": office.account_id, "post_type": "post"}]}, 404), ({"brand_id": 1}, 404),
         ({"media": [office.media_id], "targets": [mine]}, 404),
-        ({"targets": [{**mine, "options": {"media": [office.media_id]}}]}, 404), ({"targets": [mine]}, 200),
+        ({"targets": [{**mine, "options": {"media": [office.media_id]}}]}, 404), ({"targets": [{**mine, "options": {"cover": office.media_id}}]}, 404),
+        ({"targets": [mine]}, 200),
     ):
         for path in ("/api/posts", "/api/check"):
             if (path, part) != ("/api/check", {"brand_id": 1}):
@@ -203,9 +204,11 @@ async def test_nothing_of_another_project_gets_into_a_post(office):
     assert (await office.ask("manager", "PATCH", f"/api/accounts/{office.account_id}", {"brand_id": office.second})).status_code == 404
 
 
-async def test_a_file_that_two_projects_use(office):
+@pytest.mark.parametrize("used", ["media", "cover"])
+async def test_a_file_that_two_projects_use(office, used):
     """The owner puts a picture of the first project into a post of the second one. Its members see it, but cannot delete it."""
-    post = {"brand_id": office.second, "text": "x", "media": [office.media_id], "targets": [{"account_id": office.other, "post_type": "post"}]}
+    target = {"account_id": office.other, "post_type": "post", "options": {"cover": office.media_id} if used == "cover" else {}}
+    post = {"brand_id": office.second, "text": "x", "media": [office.media_id] if used == "media" else [], "targets": [target]}
     made = (await office.ask("owner", "POST", "/api/posts", post)).json()
     assert (await office.ask("stranger", "GET", "/api/media/{media_id}/file")).status_code == 200
     assert (await office.ask("stranger", "DELETE", "/api/media/{media_id}")).status_code == 403

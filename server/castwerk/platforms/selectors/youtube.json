@@ -63,6 +63,10 @@
     "ytcp-form-input-container#tags-container input",
     "input[aria-label=\"Tags\"]"
   ],
+  "thumbnail_file": "ytcp-uploads-dialog input#file-loader, ytcp-uploads-dialog ytcp-video-thumbnail-editor input[type=\"file\"]",
+  "thumbnail_menu": "ytcp-thumbnail-editor #options-button",
+  "thumbnail_busy": "ytcp-thumbnail-editor :text-matches(\"^(uploading|wird hochgeladen)\", \"i\")",
+  "thumbnail_error": "ytcp-uploads-dialog ytcp-video-thumbnail-editor [role=\"alert\"]",
   "next": "#next-button",
   "save_or_publish": "#save-or-publish-radio-button",
   "public": "tp-yt-paper-radio-button[name=\"PUBLIC\"]",

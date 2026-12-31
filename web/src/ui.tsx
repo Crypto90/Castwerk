@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   siBluesky, siDiscord, siFacebook, siInstagram, siKofi, siMastodon, siPinterest, siReddit, siSnapchat, siTelegram, siThreads, siTiktok, siTwitch, siX, siYoutube,
 } from 'simple-icons'
@@ -155,13 +155,14 @@ function Answers({ id, option, values, onChange }: { id: string; option: Option;
   )
 }
 
-/** Renders the form fields a platform describes. */
-export function OptionFields({ options, values, onChange, secret }: { options: Option[]; values: Options; onChange: (values: Options) => void; secret?: boolean }) {
+/** Renders the form fields a platform describes. `picture` draws the field for a picture of the library. */
+export function OptionFields({ options, values, onChange, secret, picture }: { options: Option[]; values: Options; onChange: (values: Options) => void; secret?: boolean; picture?: (option: Option) => ReactNode }) {
   const set = (key: string, value: unknown) => onChange({ ...values, [key]: value })
   return (
     <>
       {options.map((option) => {
         const value = values[option.key] ?? option.default ?? ''
+        if (option.kind === 'picture') return <Fragment key={option.key}>{picture?.(option)}</Fragment>
         if (option.kind === 'switch') return <Switch key={option.key} label={option.label} help={option.help} checked={Boolean(value)} onChange={(v) => set(option.key, v)} />
         return (
           <Field key={option.key} label={option.label} help={option.help} required={option.required}>

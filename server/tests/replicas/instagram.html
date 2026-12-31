@@ -45,7 +45,7 @@ function head(title, action, next) {
 }
 function crop(files) {
   if (scene === 'bad-file') { $('#body').textContent = 'This file could not be uploaded.'; return; }
-  head('Crop', 'Next', () => { $('#body').innerHTML = 'Filters'; head('Edit', 'Next', caption); });
+  head('Crop', 'Next', () => { $('#body').innerHTML = 'Filters'; if (files.some(f => f.type.startsWith('video'))) edit(); head('Edit', 'Next', caption); });
   $('#body').innerHTML = '<button id="crop"><svg aria-label="Select crop"></svg></button><div id="shapes"></div>';
   $('#crop').onclick = () => {
     if ($('#shapes').children.length) { $('#shapes').innerHTML = ''; return; }
@@ -60,6 +60,17 @@ function crop(files) {
     e.querySelectorAll('button')[0].onclick = () => { throw Error('wrong button'); };
     e.querySelectorAll('button')[1].onclick = () => e.remove();
   }
+}
+function edit() {  // a video: its cover, and the page draws the beginning of the video there by itself after a moment
+  $('#body').innerHTML = `<div><video></video></div><div>Cover photo<form class="off"><input type="file" accept="image/jpeg,image/png"></form><div role="button">Select from computer</div></div>`;
+  if (scene === 'no-cover') $('#body form').remove();
+  const draw = name => { $('#still')?.remove(); $('#body video').insertAdjacentHTML('afterend', `<div id="still" style='background-image: url("data:,${name}")'></div>`); };
+  setTimeout(() => $('#body video') && draw('beginning'), 700);
+  if ($('#body form')) $('#body form input').onchange = ({ target }) => {
+    const [{ name }] = target.files;
+    if (name.includes('broken')) return;  // the page says nothing about it
+    setTimeout(() => { state.cover = name; draw(name); }, 300);
+  };
 }
 function caption() {
   $('#body').innerHTML = `<div contenteditable="true" role="textbox" data-lexical-editor="true" aria-label="Write a caption..." style="min-height:40px;white-space:pre-wrap"></div>

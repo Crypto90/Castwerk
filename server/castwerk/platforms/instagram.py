@@ -20,6 +20,8 @@ from ..web import Web, tab
 from ._meta import Answers, close_popups, confirmed, created_media, signed_in, typed
 from ._page import length
 from .base import (
+    COVER,
+    COVER_AT,
     Driver,
     DriverError,
     File,
@@ -45,6 +47,7 @@ QUESTION, ANSWERS, ANSWER = 80, 4, 24
 # Where stickers go, as parts of the screen. The link sits in the middle by itself, together with a poll it moves up.
 POLL_PLACE = {"x": 0.5, "y": 0.63, "width": 0.7, "height": 0.3}
 LINK_ABOVE_POLL = {"y": 0.26}
+COVER_SECONDS = 15  # how long the page may take for each step with a cover
 LOOKS, PAUSE = 4, 5  # how often to look for the poll in the story, and the seconds before each time
 
 # Where the website can share a post as well, by the key of the option.
@@ -123,7 +126,7 @@ PLATFORM = Platform(
                 max_width=1080, video_mb=300, min_seconds=3, max_seconds=900, still_seconds=8,
             ),
             max_text=LIMIT,
-            options=EXTRAS,
+            options=(*EXTRAS, COVER, COVER_AT),
             alt_text="",
         ),
         PostType(
@@ -170,14 +173,19 @@ async def publish(job: Job) -> Result:
         await _open_editor(web)
         await web.upload("file", [file.path for file in job.files])
         await _keep_shape(web, job)
-        for _ in range(5):  # crop, filters or cover: the number of steps differs
+        cover = job.cover
+        for step in range(5):  # crop, filters or cover: the number of steps differs
             if await web.first_of(["caption", "next"], 60) == "caption":
                 break
+            if cover and step and await _choose_cover(web, cover):
+                cover = None
             await (await web.enabled("next", job.patience, "upload_error")).click()
             await web.page.wait_for_timeout(1000)
         if text:
             await web.fill("caption", text)
         warnings = await _extras(web, job)
+        if cover:
+            warnings.append("The cover could not be set, so Instagram takes the beginning of the video.")
         button = await web.enabled("share", job.patience)
         answers = await Answers(web, lambda request: bool(CREATED.search(request.url))).start()
         job.commit(warnings)
@@ -214,6 +222,28 @@ async def _keep_shape(web: Web, job: Job) -> None:
     if not await web.click_if("crop_original", 5) and not (job.post_type == "reel" and await web.click_if("crop_portrait", 3)):
         raise PageChanged("could not choose the original shape, Instagram would cut the picture to a square")
     await web.page.wait_for_timeout(600)
+
+
+async def _choose_cover(web: Web, cover: Path) -> bool:
+    """Instagram says nothing about a file it cannot use. Only the picture on top of the video tells that it has taken one."""
+    async def shown() -> str:
+        preview = web.locate("cover_preview").first
+        return await preview.evaluate("e => getComputedStyle(e).backgroundImage") if await preview.count() else ""
+
+    try:
+        field = await web.find("cover_file", COVER_SECONDS, visible=False)
+        for _ in range(COVER_SECONDS * 2):  # until the page has drawn the beginning of the video there by itself
+            if "url(" in (before := await shown()):
+                break
+            await web.page.wait_for_timeout(500)
+        await field.set_input_files(str(cover))
+        for _ in range(COVER_SECONDS * 2):
+            await web.page.wait_for_timeout(500)
+            if "url(" in (now := await shown()) and now != before:
+                return True
+    except (PageChanged, PlaywrightError):
+        pass
+    return False
 
 
 async def _extras(web: Web, job: Job) -> list[str]:

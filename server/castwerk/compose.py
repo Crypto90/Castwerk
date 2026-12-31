@@ -8,7 +8,9 @@ from collections.abc import Callable
 from .db import Database
 from .media import check
 from .platforms import DRIVERS
-from .platforms.base import Option, answers, text_limit
+from .platforms.base import Option, PostType, answers, cover_second, text_limit
+
+NO_SECOND = "the second for the cover has to be a number, for example 2.5"
 
 
 def _answers(option: Option, options: dict, length: Callable[[str], int]) -> list[str]:
@@ -24,6 +26,23 @@ def _answers(option: Option, options: dict, length: Callable[[str], int]) -> lis
         errors.append("two answers of the poll are the same")
     over = {answer: length(answer) - option.max_length for answer in given}
     return errors + [f"the answer “{answer}” is {more} characters too long (limit {option.max_length})" for answer, more in over.items() if more > 0]
+
+
+def _cover(db: Database, kind: PostType, options: dict, media: list[dict]) -> list[str]:
+    """What is wrong with the picture that stands for the video."""
+    if not kind.covered:
+        return []
+    if options.get("cover"):
+        item = db.one("SELECT * FROM media WHERE id=?", options["cover"])
+        if not item:
+            return ["the cover was deleted from the media library"]
+        return [] if item["kind"] == "image" else ["the cover has to be a picture"]
+    try:
+        second = cover_second(options)
+    except ValueError:
+        return [NO_SECOND]
+    length = 0 if not media else media[0]["duration"] if media[0]["kind"] == "video" else kind.rule.still_seconds
+    return ["the video is shorter than the second chosen for its cover"] if second and length and second >= length else []
 
 
 def check_target(db: Database, post: dict, account: dict, post_type: str, options: dict) -> dict:
@@ -45,7 +64,7 @@ def check_target(db: Database, post: dict, account: dict, post_type: str, option
             errors.append("a file was deleted from the media library")
     details = {**merged, "media": [item["id"] for item in media]}  # some platforms put the link elsewhere when there are files
     media_errors, media_notes = check(kind.rule, media, merged.get("fit", "auto"))
-    errors += media_errors
+    errors += media_errors + _cover(db, kind, options, media)
     notes += media_notes
     if kind.needs_text and not text.strip():
         errors.append("needs a text")
@@ -93,7 +112,7 @@ def check_target(db: Database, post: dict, account: dict, post_type: str, option
             errors.append(f"{option.label} is too long (limit {option.max_length})")
         elif option.choices and value not in (None, "") and value not in [choice for choice, _ in option.choices]:
             errors.append(f"{option.label}: “{value}” is not a valid choice")
-        elif option.kind == "switch" and value not in (None, "", True, False):  # “false” as a text would count as yes
+        elif option.kind == "switch" and value not in (None, "") and not isinstance(value, bool):  # “false” as a text would count as yes
             errors.append(f"{option.label} has to be true or false")
     if driver.platform.method == "browser" and not kind.method and account["status"] != "connected":
         notes.append("sign in to this account first")

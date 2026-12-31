@@ -6,10 +6,10 @@ import { t, type Text } from '../language'
 import { holdsLink, withScheme } from '../link'
 import { ProjectSelect, useFinisher, useUsualProject } from '../members'
 import { go } from '../route'
-import { useStore } from '../store'
+import { filesIn, useStore } from '../store'
 import { example, useLive } from '../stream'
 import { addDays, clockTime, dayKey, deviceZone, sameClock, showMoment, toUtc, zoneName } from '../time'
-import type { Account, Brand, Check, LiveState, Media, Options, Post, PostType } from '../types'
+import type { Account, Brand, Check, LiveState, Media, Option, Options, Post, PostType } from '../types'
 import { answersOf, Badge, Empty, Field, Icon, OptionFields, Segmented, Sheet, Switch } from '../ui'
 import { cancel, collect, redirect, useWaiting, type Upload } from '../uploads'
 
@@ -89,7 +89,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
   const picks = draft.picks.filter((pick) => store.account(pick.account_id))
   const active = picks.find((pick) => keyOf(pick) === tab) ?? picks[0]
   const link = withScheme(draft.link)
-  const gone = [...draft.media, ...picks.flatMap((pick) => ownMedia(pick) ?? [])].filter(store.gone).join()
+  const gone = [...draft.media, ...picks.flatMap((pick) => filesIn(pick.options))].filter(store.gone).join()
   /** “I press the button” protects an account, so only a manager can turn it off for a post. */
   const guarded = ({ account_id, post_type }: Pick) => {
     const account = store.account(account_id)
@@ -128,13 +128,13 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
   useEffect(() => { if (home) redirect(keep, home.id) }, [keep, home?.id])
 
   const { want } = store
-  useEffect(() => want([...draft.media, ...draft.picks.flatMap((pick) => ownMedia(pick) ?? [])]), [want, draft.media, draft.picks])
+  useEffect(() => want([...draft.media, ...draft.picks.flatMap((pick) => filesIn(pick.options))]), [want, draft.media, draft.picks])
 
   // Check while typing, but only once the typing pauses, and ignore answers that arrive late. The server may not know the files that are gone.
   useEffect(() => {
     if (!targets.length) return setChecks([])
     const there = (files: number[]) => files.filter((file) => !store.gone(file))
-    const known = targets.map((target) => ({ ...target, options: { ...target.options, ...(ownMedia(target) ? { media: there(ownMedia(target)!) } : {}) } }))
+    const known = targets.map((target) => ({ ...target, options: { ...target.options, ...(ownMedia(target) ? { media: there(ownMedia(target)!) } : {}), ...(ownCover(target) ? { cover: there([ownCover(target)!])[0] } : {}) } }))
     let current = true
     const timer = setTimeout(() => {
       send<Check[]>('/check', { title: draft.title, text: draft.text, link, media: there(draft.media), targets: known, action: draft.when })
@@ -165,7 +165,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
 
   const checkOf = (pick: Pick): Check | undefined => {
     const found = checks.find((check) => check.account_id === pick.account_id && check.post_type === pick.post_type)
-    if (!(ownMedia(pick) ?? draft.media).some(store.gone)) return found
+    if (![...(ownMedia(pick) ?? draft.media), ...filesIn({ cover: ownCover(pick) })].some(store.gone)) return found
     return { ...pick, errors: [t('a file of this post is not there any more, take it out'), ...(found?.errors ?? [])], notes: found?.notes ?? [] }
   }
   const errors = picks.flatMap((pick) => (checkOf(pick)?.errors ?? []).map((error) => ({ pick, text: `${store.account(pick.account_id)?.label}: ${error}` })))
@@ -474,6 +474,7 @@ const described = (alt: Record<string, string>) => (Object.values(alt).some(Bool
 
 /** The files chosen for one account only. An empty list means that it gets none, nothing means the files of the post. */
 const ownMedia = (pick: Pick) => pick.options.media as number[] | undefined
+const ownCover = (pick: Pick) => pick.options.cover as number | undefined
 
 /** Puts an uploaded file where it belongs. */
 function attach(draft: Draft, { pick, done }: Upload): Draft {
@@ -589,6 +590,28 @@ function LibrarySheet({ brand, chosen, onChange, onClose }: { brand: number; cho
   )
 }
 
+/** One picture of the library for a purpose of its own, such as the cover of a video. */
+function PictureField({ brand, option, value, onChange }: { brand: number; option: Option; value?: number; onChange: (id?: number) => void }) {
+  const store = useStore()
+  const [open, setOpen] = useState(false)
+  const item = value ? store.file(value) : undefined
+  const remove = <button type="button" className="round corner" aria-label={item ? t('Remove {name}', { name: item.name }) : t('Remove this file')} onClick={() => onChange()}><Icon name="close" /></button>
+  return (
+    <div className="field">
+      <span className="label">{option.label}</span>
+      {item ? <div className="tiles"><Tile item={item}>{remove}</Tile></div> : !!value && store.gone(value) && <div className="tiles"><GoneTile>{remove}</GoneTile></div>}
+      <button type="button" className="btn small" style={{ justifySelf: 'start' }} aria-label={`${option.label}: ${t('Choose a picture')}`} onClick={() => setOpen(true)}>{t('Choose a picture')}</button>
+      {option.help && <span className="help">{option.help}</span>}
+      {open && (
+        <Sheet title={option.label} wide={860} onClose={() => setOpen(false)}>
+          <Dropzone brand={brand} />
+          <Choices brand={brand} kind="image" chosen={value ? [value] : []} onChoose={(id) => { onChange(id); setOpen(false) }} />
+        </Sheet>
+      )}
+    </div>
+  )
+}
+
 /** Everything that can differ from the shared content for one account. `guarded`: this person cannot choose “automatic”. */
 function Tailor({ post, brand, pick, type, draft, onChange, onAlt, platformName, accountMode, guarded }: { post: string; brand: number; pick: Pick; type: PostType; draft: Draft; onChange: (options: Options) => void; onAlt: (alts: Record<string, string>) => void; platformName: string; accountMode?: string; guarded: boolean }) {
   const [library, setLibrary] = useState(false)
@@ -610,7 +633,10 @@ function Tailor({ post, brand, pick, type, draft, onChange, onAlt, platformName,
   const fields = type.options.map((option) => (option.key === 'title' ? { ...option, help: option.help || t('Empty: the title above'), required: option.required && !draft.title } : option))
   return (
     <>
-      <OptionFields options={fields} values={options} onChange={onChange} />
+      <OptionFields
+        options={fields} values={options} onChange={onChange}
+        picture={(option) => <PictureField brand={brand} option={option} value={options[option.key] as number | undefined} onChange={(id) => onChange(id ? { ...options, [option.key]: id } : without(option.key))} />}
+      />
       {(type.max_text > 0 || type.needs_text) && <Switch label={t('Different text here')} checked={ownText} onChange={(on) => onChange(on ? { ...options, text: draft.text } : without('text'))} />}
       {ownText && (
         <Field label={t('Text for {platform}', { platform: platformName })} help={type.max_text ? t('{count} of {max} characters', { count: text.length, max: type.max_text }) : undefined}>

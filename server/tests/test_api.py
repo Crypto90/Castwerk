@@ -706,6 +706,25 @@ async def test_media_in_use_stays(client, samples):
         await ok(client.delete(f"/api/media/{item}"))
 
 
+async def test_a_cover_in_use_stays(client, samples):
+    account = await add_account(client)
+    cover = (await upload(client, "cover.png", (samples / "square.png").read_bytes()))["id"]
+    plan = body(account, action="schedule", scheduled_at=at(days=1))
+    plan["targets"][0]["options"] = {"cover": cover, "cover_at": 2.5}
+    post = await ok(client.post("/api/posts", json=plan))
+    assert post["targets"][0]["options"] == {"cover": cover, "cover_at": 2.5}
+    await refused(client.delete(f"/api/media/{cover}"), 409, "still uses")
+    await ok(client.delete(f"/api/posts/{post['id']}"))
+    await ok(client.delete(f"/api/media/{cover}"))
+
+
+@pytest.mark.parametrize("options", [{"cover": "1"}, {"cover": [1]}, {"cover": True}, {"cover_at": [1]}, {"cover_at": "x" * 11}])
+async def test_a_cover_is_the_number_of_a_file(client, options):
+    plan = body(await add_account(client))
+    plan["targets"][0]["options"] = options
+    await refused(client.post("/api/posts", json=plan), 422, "")
+
+
 async def test_screenshots(client, config):
     name = "0123456789abcdef01234567.jpg"
     (config.shots_dir / name).write_bytes(b"picture")
