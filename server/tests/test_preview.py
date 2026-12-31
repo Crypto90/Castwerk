@@ -1,0 +1,149 @@
+# ruff: noqa: F811 - fixtures of other files are imported
+"""What a post will look like: the preview in its window in the planner, and the same one in the editor."""
+
+import json
+import shutil
+
+import pytest
+from playwright.async_api import expect
+from test_design import interface, packages  # noqa: F401
+from test_together import button, house  # noqa: F401
+
+from castwerk.media import _run
+
+WHEN = "2099-01-01T12:00:00Z"
+TEXT = "First line of the text\n\nSecond line with #hashtag, me@example.com and https://example.com/page\n\n" + "And so it goes on. " * 30
+
+
+@pytest.fixture
+async def desk(house, config, samples):
+    """`post` stores a planned post, `file` puts something into the library."""
+
+    async def file(name: str, kind: str, width: int, height: int, duration: float = 0) -> int:
+        if kind == "video":  # the browser of the tests plays no H.264
+            await _run(
+                "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=10", "-t", str(duration),
+                "-c:v", "libvpx", "-g", "5", "-deadline", "realtime", str(config.media_dir / name),
+            )
+        else:
+            shutil.copy(samples / "square.png", config.media_dir / name)
+        return house.db.insert(
+            "media", brand_id=1, file=name, name=name, kind=kind, mime="video/webm" if kind == "video" else "image/png",
+            width=width, height=height, duration=duration, size=1_500_000, sha256=name, created_at="now",
+        )
+
+    def post(targets: list[tuple[int, str, dict]], media=(), **more) -> int:
+        number = house.db.insert(
+            "posts", **{
+                "brand_id": 1, "text": TEXT, "media": json.dumps(list(media)), "status": "scheduled", "scheduled_at": WHEN,
+                "created_at": "now", "updated_at": "now", **more,
+            },
+        )
+        for account, kind, options in targets:
+            house.db.insert("targets", post_id=number, account_id=account, post_type=kind, options=json.dumps(options), status="queued", due_at=WHEN)
+        return number
+
+    house.file, house.post = file, post
+    return house
+
+
+async def facts(sheet) -> dict[str, str]:
+    rows = sheet.locator(".set > div")
+    await expect(rows.first).to_be_visible()
+    return {await row.locator("dt").inner_text(): await row.locator("dd").inner_text() for row in await rows.all()}
+
+
+async def test_a_reel_looks_like_on_the_phone(desk):
+    account, video = desk.account("instagram", handle="castwerk"), await desk.file("reel.webm", "video", 90, 160, 3)
+    desk.post([(account, "reel", {"cover_at": "1.5", "threads": True})], [video], link="https://example.com/left-out")
+    page = await desk.visit("Owner", path="post/1")
+    sheet = page.get_by_role("dialog")
+    preview = sheet.get_by_label("Preview", exact=True)
+    await expect(preview).to_contain_text("castwerk")
+    box = await preview.bounding_box()
+    assert abs(box["width"] / box["height"] - 9 / 16) < 0.02 and box["y"] + box["height"] < 720  # all of it without scrolling
+    # Until somebody plays it, it stands at the moment that was chosen as its cover. Then it starts from the beginning.
+    film = preview.locator("video")
+    await expect(film).to_have_js_property("currentTime", 1.5)
+    await button(preview, "Play").click()
+    await expect(button(preview, "Pause")).to_be_visible()
+    assert await film.evaluate("(film) => film.currentTime") < 1.4
+    await button(preview, "Pause").click()
+    # Instagram shows one line until somebody opens the text. It takes no link there, so none is shown.
+    said = preview.locator(".said")
+    assert (await said.bounding_box())["height"] < 24
+    await button(preview, "more").click()
+    await expect(said).to_contain_text("And so it goes on.")
+    assert await preview.locator(".marked").all_inner_texts() == ["#hashtag", "https://example.com/page"]
+    assert "left-out" not in await preview.inner_text()
+    assert await facts(sheet) == {
+        "File": "90×160, 0:03, 1.5 MB", "Cover": "Second 1.5 of the video",
+        "Switched on": "Also share on Threads", "Switched off": "Also share on Facebook, Label as made with AI",
+    }
+    await button(sheet, "Show the whole text").click()
+    await expect(button(sheet, "Show less")).to_be_visible()
+
+
+async def test_a_video_page_has_its_thumbnail_title_and_description(desk):
+    account = desk.account("youtube", handle="@castwerk")
+    video, picture = await desk.file("wide.webm", "video", 160, 90, 3), await desk.file("thumbnail.png", "image", 640, 640)
+    options = {"cover": picture, "title": "Only for this channel", "playlist": "Looks", "tags": "one, two", "visibility": "unlisted"}
+    desk.post([(account, "video", options)], [video], title="For everybody")
+    page = await desk.visit("Owner", path="plan")
+    await page.goto("/#/post/1")
+    sheet = page.get_by_role("dialog")
+    preview = sheet.get_by_label("Preview", exact=True)
+    await expect(preview.locator(".headline")).to_have_text("Only for this channel")
+    await expect(preview.locator(f"img[src*='/api/media/{picture}/file']")).to_be_visible()
+    await expect(preview.locator(".lasts")).to_have_text("0:03")
+    shown = await facts(sheet)
+    assert (shown["Thumbnail"], shown["Playlist"], shown["Tags"], shown["Visibility"]) == ("thumbnail.png", "Looks", "one, two", "Unlisted: only with the link")
+    assert "For everybody" not in await sheet.inner_text()
+    await button(preview, "Play").click()
+    await expect(preview.locator(f"img[src*='/api/media/{picture}/file']")).to_have_count(0)
+
+
+async def test_every_account_has_its_own_preview(desk):
+    x, reddit, foreign = desk.account("x", handle="@me"), desk.account("reddit"), desk.account("mastodon", brand=desk.second())
+    square, wide = await desk.file("square.png", "image", 640, 640), await desk.file("other.png", "image", 640, 320)
+    desk.post(
+        [(x, "post", {"text": "One\n---\nTwo"}), (reddit, "media", {"subreddit": "castwerk", "title": "Hello", "media": [wide]}), (foreign, "post", {})],
+        [square, wide], link="https://example.com",
+    )
+    page = await desk.visit("Ben", (False, {1: "editor"}), path="post/1")
+    sheet = page.get_by_role("dialog")
+    preview = sheet.get_by_label("Preview", exact=True).locator("visible=true").last
+    await expect(sheet.get_by_role("tab")).to_have_count(2)  # there is nothing to show about the account of a project of others
+    await expect(sheet).to_contain_text("An account of another project")
+    await expect(preview.locator(".part-of")).to_have_text("Two https://example.com")
+    await expect(preview).to_contain_text("1 / 2")
+    await button(preview, "The next file").click()
+    await expect(preview).to_contain_text("2 / 2")
+    await sheet.get_by_role("tab", name="My reddit").click()
+    await expect(preview).to_contain_text("r/castwerk")
+    await expect(preview).to_contain_text("Hello")
+    await expect(preview).not_to_contain_text("1 / 2")
+    await expect(sheet.locator(".target").first).to_contain_text("My reddit")  # it stands next to its preview
+    assert (await facts(sheet))["File"].startswith("640×320")
+
+
+async def test_the_editor_shows_the_same(desk):
+    account, picture = desk.account("instagram", handle="castwerk"), await desk.file("square.png", "image", 640, 640)
+    desk.post([(account, "story", {"question": "Which one?", "answers": ["This", "That"], "link": "https://www.example.com/shop"})], [picture], text="")
+    page = await desk.visit("Owner", path="compose/1")
+    preview = page.get_by_label("Preview", exact=True)
+    await expect(preview.locator(".asked li")).to_have_text(["This", "That"])
+    await expect(preview.locator(".sticker").first).to_have_text("example.com")
+    await expect(preview.locator(".blur")).to_have_count(1)  # a square picture gets the shape of a story
+
+
+async def test_a_file_that_the_browser_cannot_play_has_its_picture(desk, config, samples):
+    account, video = desk.account("tiktok"), await desk.file("clip.webm", "video", 90, 160, 3)
+    shutil.copy(samples / "wide.jpg", config.media_dir / "clip.webm")
+    (config.cache_dir / "thumb-clip.jpg").write_bytes((samples / "wide.jpg").read_bytes())
+    desk.post([(account, "video", {})], [video])
+    page = await desk.visit("Owner", path="post/1")
+    preview = page.get_by_role("dialog").get_by_label("Preview", exact=True)
+    await expect(preview.locator(f"img[src*='/api/media/{video}/thumb']")).to_be_visible()
+    await expect(preview.locator("video")).to_have_count(0)
+    assert await button(preview, "Play").count() == 0

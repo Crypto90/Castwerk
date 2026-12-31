@@ -214,9 +214,12 @@ function Week({ first, today, byDay, drop, brandId }: { first: string; today: st
 
 const colorOf = (color?: string) => ({ '--brand': color ?? 'var(--line)' }) as React.CSSProperties
 
+/** The picture of a post: the cover that was chosen for its video, or its first file. */
+const face = ({ file }: ReturnType<typeof useStore>, { media, targets }: Post) => targets.map(({ options }) => file((options.cover as number) || 0)).find(Boolean) ?? file(media[0])
+
 function Card({ post }: { post: Post }) {
   const store = useStore()
-  const cover = store.file(post.media[0])
+  const cover = face(store, post)
   return (
     <button className={`card ${post.state === 'done' ? 'done' : ''}`} style={colorOf(store.brand(post.brand_id)?.color)} onClick={() => go(`post/${post.id}`)} {...dragging(post)}>
       <span className="time">{clockTime(post.scheduled_at!, store.settings.timezone)}{post.repeat && <Icon name="repeat" size={13} />}<span style={{ marginLeft: 'auto' }}>{post.state !== 'scheduled' && <PostStatus post={post} />}</span></span>
@@ -282,10 +285,11 @@ function Agenda({ byDay, today, now }: { byDay: Days; today: string; now: number
 function Line({ post }: { post: Post }) {
   const store = useStore()
   const time = post.scheduled_at && !stale(post, Date.now())
+  const cover = face(store, post)
   return (
     <button className="line" style={colorOf(store.brand(post.brand_id)?.color)} onClick={() => go(`post/${post.id}`)}>
       <b className={time ? '' : 'small'}>{time ? clockTime(post.scheduled_at!, store.settings.timezone) : post.state === 'live' ? t('Live') : t('Draft')}</b>
-      {store.file(post.media[0]) ? <img src={fileAddress(post.media[0], 'thumb')} alt="" loading="lazy" /> : <span className="blank" />}
+      {cover ? <img src={fileAddress(cover.id, 'thumb')} alt="" loading="lazy" /> : <span className="blank" />}
       <span className="grow" style={{ display: 'grid', gap: 5 }}><span className="clip">{headline(post)}</span><span className="row" style={{ gap: 9 }}><Where post={post} />{store.state.names && post.made_by && <span className="small muted clip">{t('by {name}', { name: post.made_by })}</span>}</span></span>
       {(post.state === 'draft' ? time : post.state !== 'scheduled') && <PostStatus post={post} />}
     </button>

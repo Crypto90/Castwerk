@@ -93,8 +93,8 @@ systemctl --user daemon-reload && systemctl --user start castwerk
 ## Your first post
 
 1. **Accounts, Add account.** Choose a platform and press **Save and sign in**. A browser window opens. Sign in as usual, then press **Done, close the window**.
-2. **New post.** Write, drop in files, choose accounts. The preview shows how each file will look, and problems are listed before you save.
-3. Save it as a draft, open it in the planner and press **Rehearse**. For websites, **Show log** has a picture of the filled-in page.
+2. **New post.** Write, drop in files, choose accounts. The preview shows the post roughly as each site will, and problems are listed before you save.
+3. Save it as a draft and open it in the planner: there you see the preview and everything that is set. Press **Rehearse**. For websites, a picture of the filled-in page then stands next to it.
 4. If it looks right: **Post now**, a time, or **Add to the queue**.
 
 **Settings** has the time zone, a pause button for everything, and for every project its posting times and notifications (Discord, ntfy or any address that takes a message).
