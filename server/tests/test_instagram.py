@@ -94,6 +94,18 @@ async def test_switches(make_job, samples, scene):
     assert sent["ai"] and not sent["threads"]
 
 
+async def test_an_account_that_shares_everything_on_threads(make_job, samples):
+    """The answer is only about this post. The setting of the account stays as it is."""
+    browsers = site(scene="asks-threads")
+    result = await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers))
+    (sent,) = browsers.sent(CREATE)
+    assert sent["threads_answer"] == "Don't share this post" and not sent["threads"] and not result.warnings
+    browsers = site(scene="asks-threads")
+    await publish(make_job("instagram", "post", "Hallo", [samples / "wide.jpg"], browsers=browsers, options={"threads": True}))
+    (sent,) = browsers.sent(CREATE)
+    assert "threads_answer" not in sent and sent["threads"]
+
+
 @pytest.mark.parametrize(
     ("scene", "options", "text"),
     [("no-ai", {"ai_label": True}, "AI label"), ("stuck-threads", {}, "off Threads"), ("odd-threads", {}, "off Threads")],

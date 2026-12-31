@@ -72,6 +72,14 @@ function caption() {
   if (scene === 'no-threads') $('#sharing').remove();
   if (scene === 'odd-threads') $('#sharing').innerHTML = '<div><span>Share on Threads</span><div id="odd">on</div></div>';
   if (scene === 'stuck-threads') $('#threads').onclick = () => false;
+  if (scene === 'asks-threads') $('#threads').onchange = () => {  // an account that shares all its posts
+    const e = overlay('<h2>Stop sharing to Threads?</h2><button>Don\'t share this post</button><button>Stop sharing all posts</button><button>Cancel</button>');
+    $('#editor').setAttribute('aria-hidden', 'true');
+    e.querySelectorAll('button').forEach((b, n) => b.onclick = () => {
+      state.threads_answer = b.textContent; e.remove(); $('#editor').removeAttribute('aria-hidden');
+      if (n === 2) $('#threads').checked = true;
+    });
+  };
   if (scene === 'no-ai') $('#advanced').remove();
   if (scene === 'sections') for (const [id, name] of [['#sharing', 'Share to'], ['#advanced', 'Advanced settings']]) {  // closed, and the first click is ignored
     const box = $(id), rows = [...box.children], b = document.createElement('div'); let n = 0;
