@@ -52,10 +52,12 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
     return account && type ? [{ target, account, type }] : []
   })
   const active = shown.find(({ target }) => target.id === chosen) ?? shown[0]
-  // Next to the preview stands the account that it belongs to.
-  const targets = [...post.targets].sort((a, b) => Number(b === active?.target) - Number(a === active?.target))
+  // The account that somebody has chosen stands next to its preview.
+  const targets = [...post.targets].sort((a, b) => Number(b.id === chosen) - Number(a.id === chosen))
   const { text, title, link, media } = post
   const own = (active?.target.options ?? {}) as { text?: string; title?: string; link?: string } // what is different for this account
+  // One short line stands in the preview already, and there is nothing else to read.
+  const said = active && surface(active.account.platform, active.type.key) === 'card' && !title && !link && !own.title && !own.link && /^.{0,60}$/u.test(own.text ?? text)
   return (
     <Sheet
       title={post.state === 'live' ? t('When you go live') : post.scheduled_at ? showMoment(post.scheduled_at, store.settings.timezone) : t('Draft')} wide={active ? 1040 : 760} onClose={onClose}
@@ -83,7 +85,7 @@ export function PostSheet({ id, onClose }: { id: number; onClose: () => void }) 
           {post.state === 'live' && <p className="small muted row"><Icon name="repeat" size={15} />{post.on_live === 'once' ? t('Goes out once, when your next stream starts') : t('Goes out every time your stream starts')}</p>}
           {post.repeat && <p className="small muted row"><Icon name="repeat" size={15} />{t(REPEATS[post.repeat])}</p>}
           {store.state.names && post.made_by && <p className="small muted">{t('Written by {name}', { name: post.made_by })}</p>}
-          <Words key={active?.target.id} title={own.title || title} text={own.text ?? text} link={own.link || link} />
+          {!said && <Words key={active?.target.id} title={own.title || title} text={own.text ?? text} link={own.link || link} />}
           {!active && media.length > 0 && (
             <div className="tiles" style={{ gridTemplateColumns: 'repeat(auto-fill, 84px)' }}>
               {media.map((file, index) => store.gone(file) ? <GoneTile key={index} /> : <div key={index} className="tile"><img src={fileAddress(file, 'thumb')} alt="" /></div>)}

@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { GoneTile, pages } from './Dropzone'
 import { fileAddress } from './installation'
 import { t } from './language'
@@ -216,9 +216,18 @@ function Cut({ text, short = text, lines, lead }: { text: string; short?: string
   )
 }
 
-const MARKED = /(https?:\/\/\S+|(?<![\p{L}\d&/.])[#@][\p{L}\d_.]*[\p{L}\d_])/u
-/** Addresses, hashtags and names in color. */
-const Rich = ({ text }: { text: string }) => text.split(MARKED).map((part, index) => (index % 2 ? <span key={index} className="marked">{part}</span> : <Fragment key={index}>{part}</Fragment>))
+const MARKED = /https?:\/\/\S+|[#@][\p{L}\d_.]*[\p{L}\d_]/gu
+/** Addresses, hashtags and names in color. In me@example.com and example.com/#top there are none. */
+function Rich({ text }: { text: string }) {
+  const parts: ReactNode[] = []
+  let from = 0
+  for (const { 0: found, index } of text.matchAll(MARKED)) {
+    if (/[\p{L}\d&/.]$/u.test(text.slice(Math.max(0, index - 2), index))) continue // older Safari has no lookbehind
+    parts.push(text.slice(from, index), <span key={index} className="marked">{found}</span>)
+    from = index + found.length
+  }
+  return <>{parts}{text.slice(from)}</>
+}
 
 /** What is set for one account, in words. The switches stand together, also those that are off, so that nobody has to wonder. */
 export function Facts(shown: Shown) {

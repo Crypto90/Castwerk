@@ -12,7 +12,7 @@ from test_together import button, house  # noqa: F401
 from castwerk.media import _run
 
 WHEN = "2099-01-01T12:00:00Z"
-TEXT = "First line of the text\n\nSecond line with #hashtag and https://example.com/page\n\n" + "And so it goes on. " * 30
+TEXT = "First line of the text\n\nSecond line with #hashtag, me@example.com and https://example.com/page\n\n" + "And so it goes on. " * 30
 
 
 @pytest.fixture
