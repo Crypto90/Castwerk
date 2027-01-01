@@ -72,7 +72,8 @@ async def test_pasting_right_into_the_window(window):
     await page.locator(".screen canvas").click()
     await page.evaluate("navigator.clipboard.writeText('pässwörd !$#9')")
     await page.keyboard.press("ControlOrMeta+v")
-    await window.until(*pasted("pässwörd !$#9"))
+    await window.until(*pasted("")[1:])
+    assert "pässwörd !$#9" in window.seen
     assert ALT not in [key[0] for key in window.seen if isinstance(key, tuple)]
     await page.keyboard.press("b")
     await window.until((ord("b"), True), (ord("b"), False))
@@ -93,21 +94,43 @@ async def test_the_field_for_pasting_is_always_in_sight(window):
     await window.until((ENTER, True), (ENTER, False))
 
 
-async def test_the_keys_of_a_mac(window):
-    """⌘ is Ctrl over there. Without this it would arrive as Alt, and a letter would open a menu."""
+PASTE = """text => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', text)
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+}"""
+
+
+async def on(window, platform: str) -> None:
+    """The same page on another computer, with the focus in the window."""
     page = window.page
-    await page.add_init_script("Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })")
+    await page.add_init_script(f"Object.defineProperty(navigator, 'platform', {{ get: () => '{platform}' }})")
     await page.reload()
     await page.get_by_role("button", name="Open window", exact=True).click()
     await expect(page.locator(".screen .cover")).to_have_count(0)
     await page.locator(".screen canvas").click()
     del window.seen[:]
-    await page.keyboard.press("Meta+a")
+
+
+async def test_ctrl_stays_down_as_long_as_you_hold_it(window):
+    """Otherwise Ctrl+V and then Ctrl+A, without letting go in between, would type an “a” over there."""
+    await on(window, "Linux x86_64")
+    keyboard = window.page.keyboard
+    await keyboard.down("Control")
+    await window.page.evaluate(PASTE, "text")
+    await window.until("text", (CONTROL, True), (ord("v"), True), (ord("v"), False))
+    await keyboard.press("a")
+    await window.until((ord("a"), True), (ord("a"), False))
+    await keyboard.up("Control")
+    await window.until((CONTROL, False))
+    assert window.seen.count((CONTROL, False)) == 1
+
+
+async def test_the_keys_of_a_mac(window):
+    """⌘ is Ctrl over there. Without this it would arrive as Alt, and a letter would open a menu."""
+    await on(window, "MacIntel")
+    await window.page.keyboard.press("Meta+a")
     await window.until((CONTROL, True), (ord("a"), True), (ord("a"), False), (CONTROL, False))
-    await page.evaluate("""() => {
-        const clipboardData = new DataTransfer()
-        clipboardData.setData('text/plain', 'from the Mac')
-        document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-    }""")
+    await window.page.evaluate(PASTE, "from the Mac")
     await window.until(*pasted("from the Mac"))
     assert len(window.seen) == 9
