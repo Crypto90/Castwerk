@@ -1,6 +1,6 @@
 # Platforms: what works, how, and at what risk
 
-As of December 2026. Rules change often, so check the terms of a platform before you rely on this page.
+As of January 2027. Rules change often, so check the terms of a platform before you rely on this page.
 
 **How much has been tested:** every driver passes its tests against copies of the pages or a stand-in for the interface.
 None has posted to a live account yet. “Evidence” says how well the steps are documented elsewhere. Use **Rehearse** once per post type.
@@ -14,7 +14,7 @@ None has posted to a live account yet. “Evidence” says how well the steps ar
 | YouTube | YouTube Studio in the browser | medium | other open projects use the same steps |
 | TikTok video, photos | TikTok Studio in the browser | medium | video: other open projects; photos: disputed |
 | Instagram post, carousel, reel | website | medium | other open projects use the same steps |
-| Instagram story | Meta's official interface, free, see [INSTAGRAM.md](INSTAGRAM.md) | low | official documentation |
+| Instagram story | Meta's Business Suite | medium | form seen on the real page in January 2027, the answer after sending from its own code |
 | Facebook | website | medium | profile: other open projects; Page: own knowledge; story: other open projects and Facebook's own page |
 | Threads | website | medium | start page documented by Meta, rest partly own knowledge |
 | Pinterest | website | medium | another open project |
@@ -36,10 +36,14 @@ Since December 2026 its page is one form for everything, and it can be sent as s
 the link and every file really arrived, and posts nothing otherwise. The text goes in exactly as you type it. Switch on “Text is
 Markdown” for bold words, lists and links: Castwerk then uses Reddit's own Markdown editor.
 
-**Instagram.** Stories go through Meta's official interface. It needs your own Meta app, a professional account and a public
-address for your files, and it offers neither highlights nor stickers for links and polls. [INSTAGRAM.md](INSTAGRAM.md) shows how to set it
-up. Until January 2027 stories went through the unofficial library instagrapi, which pretends to be a phone. Meta then signed a user out of
-every device and asked for new passwords, so Castwerk does not use it any more. Everything else goes through the website.
+**Instagram.** On a computer instagram.com has no stories, but Meta's Business Suite does (seen in January 2027). It is free, runs in the same
+browser of the account and wants one more sign-in: press “Sign in for stories” at the account and choose “Continue with Instagram”. You need a
+professional account, but no Facebook profile and no Page. Before a story goes out, Castwerk compares the name there with the account that is signed
+in to instagram.com, and posts nothing when they differ. Meta has link stickers only for pictures. Polls, music and highlights exist only in the app.
+With “Also as a story” a photo, carousel or reel goes out once more as a story after it is online, with the first file and as a target of its own, so
+the limits of the account count for it too. It is a new story and no shared post; a picture gets a sticker that leads to the post instead.
+Until January 2027 stories went through the unofficial library instagrapi, which pretends to be a phone. Meta signed a user out of every device
+after that and asked for new passwords, so Castwerk does not use it any more.
 Since December 2025 a post or reel takes 5 hashtags instead of 30, so Castwerk stops at 5. The page does not say when it cannot use the
 cover of a reel. Castwerk looks at the preview, and tells you when it did not change.
 

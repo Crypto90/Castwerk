@@ -59,6 +59,8 @@ export type Platform = {
   daily_limit: number
   min_gap_minutes: number
   default_mode: Mode
+  /** More pages with a sign-in of their own, in the same browser. Each has a button at the account. */
+  sign_ins: { key: string; label: string }[]
 }
 export type Options = Record<string, unknown>
 export type Account = {

@@ -4,8 +4,9 @@
   <a class="_a6hd" href="#"><span aria-selected="false"><svg aria-label="Notifications"></svg></span></a>
   <a class="_a6hd" href="#" id="create"><span aria-selected="false"><svg aria-label="New post"></svg></span><span>Create</span></a>
   <a class="_a6hd off" href="#" id="menu"><svg aria-label="Post"></svg><span>Post</span></a>
+  <a class="_a6hd" href="/castwerk/" id="me"><img alt="castwerk's profile picture"><span>Profile</span></a>
 </nav>
-<article>Your post has been shared <button>Next</button><button>Share</button></article>
+<article><a href="/a.friend/"><img alt="a.friend's profile picture"></a>Your post has been shared <button>Next</button><button>Share</button></article>
 <div id="layer"></div>
 <script>
 const scene = (document.cookie.match(/scene=([^;]+)/) || [])[1] || '', $ = s => document.querySelector(s);
@@ -14,6 +15,7 @@ let step = '';
 const overlay = html => { const e = document.createElement('div'); e.setAttribute('role', 'dialog'); e.className = 'top'; e.innerHTML = html; document.body.append(e); return e; };
 
 if (scene === 'signed-out') document.body.innerHTML = '<form><input name="username"><input type="password"><button>Log in</button></form>';
+if (scene === 'no-profile') document.querySelectorAll('a[href$="/"]').forEach(e => e.remove());
 if (scene === 'popups') setTimeout(() => {
   const e = overlay('<h2>Turn on Notifications</h2><div class="_a9-z"><button>Turn On</button><button>Not Now</button></div>');
   e.querySelectorAll('button')[0].onclick = () => { throw Error('wrong button'); };

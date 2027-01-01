@@ -21,11 +21,13 @@ from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import (
     COVER,
     COVER_AT,
+    STORY,
     Driver,
     DriverError,
     Job,
     NeedsHuman,
     NeedsLogin,
+    NeedsOtherLogin,
     Option,
     PageChanged,
     Platform,
@@ -1110,6 +1112,98 @@ def test_the_number_of_a_deleted_file_is_not_given_out_again(config, monkeypatch
     db.run("DELETE FROM media")
     assert db.insert("media", name="c", file="c", **values) > second > kept
     db.close()
+
+
+# ---------------------------------------------------------------- also as a story
+
+
+@pytest.fixture
+def stories(station, monkeypatch):
+    """A platform with stories that wants a quarter of an hour between two posts, a picture (1) and a clip (2)."""
+    platform = Platform(
+        key="fake", name="Fake", color="#000000", method="token", risk="low", risk_note="", daily_limit=0, min_gap_minutes=15,
+        types=(PostType("post", "Post", MediaRule(max_count=3), options=(STORY,)), PostType("story", "Story", MediaRule())),
+    )
+    monkeypatch.setitem(DRIVERS, "fake", Driver(platform, station.publish))
+    for name, kind in (("a.jpg", "image"), ("b.mp4", "video")):
+        station.db.insert("media", name=name, file=name, kind=kind, mime="x", width=1280, height=720, sha256="x", created_at="now")
+
+    async def files(*_args, **_more):
+        return []
+
+    monkeypatch.setattr(station.publisher, "_files", files)
+    return station
+
+
+def story_in(station) -> dict | None:
+    return station.db.one("SELECT * FROM targets WHERE post_type='story'")
+
+
+@pytest.mark.parametrize(("media", "link", "options", "wanted"), [
+    ([1, 2], "", {}, {"media": [1], "link": "https://fake.example/1"}),  # a picture leads to the post
+    ([1], "https://a.example", {}, {"media": [1]}),  # the link of the post counts for the story as well
+    ([2, 1], "", {"ai_label": True}, {"media": [2], "ai_label": True}),  # a video can carry none
+    ([2], "", {"media": [1]}, {"media": [1], "link": "https://fake.example/1"}),  # what this account gets instead
+])
+async def test_a_story_follows_its_post(stories, media, link, options, wanted):
+    target = stories.post(stories.account(), media=media, link=link, options={"story": True, **options})
+    await stories.tick()
+    assert stories.target(target)["status"] == "done" and len(stories.calls) == 1
+    assert (story_in(stories)["status"], story_in(stories)["options"]) == ("queued", wanted) and "Its story comes next" in stories.log(target)
+    await stories.tick(minutes=5)  # the limits of the account count for it too
+    assert len(stories.calls) == 1
+    await stories.tick(minutes=11)
+    assert [job.post_type for job in stories.calls] == ["post", "story"] and story_in(stories)["status"] == "done"
+    await stories.tick(days=1)
+    assert len(stories.calls) == 2
+
+
+@pytest.mark.parametrize("options", [{}, {"story": False}, {"story": "true"}])
+async def test_no_story_without_being_asked(stories, options):
+    stories.post(stories.account(), media=[1], options=options)
+    await stories.tick()
+    assert stories.calls and not story_in(stories)
+
+
+async def test_no_story_of_a_post_that_is_not_online(stories):
+    target = stories.post(stories.account(), media=[1], options={"story": True})
+    stories.behave = fail(Rejected("no"))
+    await stories.tick()
+    assert stories.target(target)["status"] == "failed" and not story_in(stories)
+    stories.behave = fail(RuntimeError("the connection broke off"), committed=True)
+    stories.db.update("targets", target, status="queued")
+    await stories.tick()
+    assert stories.target(target)["status"] == "uncertain" and not story_in(stories)
+    stories.publisher.story_of(target)  # the user says that it is online after all
+    stories.publisher.story_of(target)
+    assert stories.db.one("SELECT COUNT(*) AS number FROM targets WHERE post_type='story'")["number"] == 1
+
+
+async def test_a_story_that_fails_says_nothing_about_the_post(stories):
+    async def behave(job):
+        if job.post_type == "story":
+            raise NeedsOtherLogin("stories need a sign-in of their own")
+        return await stories.succeed(job)
+
+    stories.behave = behave
+    account = stories.account()
+    target = stories.post(account, media=[1], options={"story": True})
+    await stories.tick()
+    await stories.tick(minutes=16)
+    assert story_in(stories)["status"] == "failed" and "of their own" in story_in(stories)["error"]
+    assert stories.target(target)["status"] == "done"
+    assert stories.db.one("SELECT status FROM accounts WHERE id=?", account)["status"] == "connected"  # everything else still works
+
+
+async def test_a_copied_post_has_only_one_story(stories):
+    """A copy of a post that is out brings its story along."""
+    account = stories.account()
+    target = stories.post(account, media=[1], options={"story": True})
+    stories.db.insert("targets", post_id=stories.target(target)["post_id"], account_id=account, post_type="story", options={}, status="queued", due_at=clock.iso(START))
+    await stories.tick()
+    await stories.tick(minutes=16)
+    await stories.tick(minutes=16)
+    assert sorted(job.post_type for job in stories.calls) == ["post", "story"]
 
 
 # ---------------------------------------------------------------- posts for a stream

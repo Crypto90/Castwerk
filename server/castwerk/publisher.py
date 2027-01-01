@@ -36,7 +36,6 @@ from .compose import NO_SECOND
 from .config import Config
 from .db import Database
 from .events import Bus
-from .handout import Handout
 from .language import tr
 from .media import DOCUMENT_TYPES, VIDEO_TYPES, MediaError, Pipeline
 from .people import Person
@@ -48,7 +47,6 @@ from .platforms.base import (
     Job,
     NeedsHuman,
     NeedsLogin,
-    PostType,
     Rejected,
     Result,
     StopBeforeSending,
@@ -100,7 +98,6 @@ class Publisher:
     def __init__(self, config: Config, db: Database, bus: Bus, vault: Vault, browsers: Browsers, pipeline: Pipeline, phone: Phone) -> None:
         self.config, self.db, self.bus = config, db, bus
         self.vault, self.browsers, self.pipeline, self.phone = vault, browsers, pipeline, phone
-        self.handout: Handout | None = None
         self._wake = asyncio.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._notices: set[asyncio.Task] = set()  # asyncio itself only keeps weak references
@@ -512,7 +509,7 @@ class Publisher:
             title=target["options"].get("title") or post["title"], link=target["options"].get("link") or post["link"],
             options=options, files=files, config=self.config, browsers=self.browsers, phone=self.phone, mode=mode,
             log=lambda message, level="info", shot="": self.log(target_id, message, level, shot),
-            _commit=commit, _uncommit=uncommit, cover=await self.cover(kind, target["options"], files), handout=self.handout,
+            _commit=commit, _uncommit=uncommit, cover=await self.cover(kind, target["options"], files),
         )
 
     async def _execute(self, target_id: int, mode: str) -> None:
@@ -542,7 +539,7 @@ class Publisher:
                 result = await asyncio.wait_for(driver.publish(job), JOB_TIMEOUT + job.patience)
         except StopBeforeSending as stop:
             shot = getattr(stop, "shot", "")
-            self._works(account["id"], kind)
+            self._works(account["id"])
             if mode == "rehearse":
                 passed = "Rehearsal passed: everything is filled in, nothing was sent"
                 self.db.update("targets", target_id, status=self._resume(target_id, before), resume="", hint=passed, shot=shot)
@@ -572,7 +569,31 @@ class Publisher:
             for warning in result.warnings:
                 self.log(target_id, warning, "warning")
             self._finish(target_id, "done", url=result.url, hint=" ".join(result.warnings))
-            self._works(account["id"], kind)
+            self.story_of(target_id)
+            self._works(account["id"])
+
+    def story_of(self, target_id: int) -> None:
+        """“Also as a story”: a post that is online goes out once more, as a target of its own. Whatever happens to the story says
+        nothing about the post. A post that has a story already, for example because it was copied with it, gets no second one."""
+        target = self.db.one(
+            "SELECT t.*, a.platform, p.media, p.link FROM targets t JOIN accounts a ON a.id=t.account_id JOIN posts p ON p.id=t.post_id WHERE t.id=?", target_id,
+        )
+        driver, options = DRIVERS.get(target["platform"]), target["options"]
+        files = target["media"] if options.get("media") is None else options["media"]
+        if options.get("story") is not True or target["post_type"] == "story" or not files or not driver or not driver.platform.type("story"):
+            return
+        if self.db.one("SELECT id FROM targets WHERE post_id=? AND account_id=? AND post_type='story'", target["post_id"], target["account_id"]):
+            return
+        first = self.db.one("SELECT kind FROM media WHERE id=?", files[0])
+        link = target["url"] if first and first["kind"] == "image" and not target["link"] else ""  # only a picture can carry one
+        wanted = {"media": files[:1], "link": options.get("link") or link, "ai_label": options.get("ai_label")}
+        self.db.insert(
+            "targets", post_id=target["post_id"], account_id=target["account_id"], post_type="story", status="queued", due_at=clock.iso(clock.now()),
+            options={key: value for key, value in wanted.items() if value},
+        )
+        self.log(target_id, "Its story comes next, as soon as the limits of this account allow it")
+        self.bus.send("posts")
+        self.wake()
 
     def _displace(self, target_id: int, account_id: int, method: str) -> None:
         """What was filled in for another post gives way to this one. Whoever opens the window for that post would press the
@@ -594,10 +615,8 @@ class Publisher:
         row = self.db.one("SELECT resume FROM targets WHERE id=?", target_id)
         return row["resume"] if row and row["resume"] else before
 
-    def _works(self, account_id: int, kind: PostType | None) -> None:
+    def _works(self, account_id: int) -> None:
         """The driver reached its goal, so the account is signed in, whatever an earlier check said."""
-        if kind and kind.needs_key:
-            return  # it went past the sign-in
         if self.db.run("UPDATE accounts SET status='connected', status_note='' WHERE id=? AND (status<>'connected' OR status_note<>'')", account_id):
             self.bus.send("accounts")
 

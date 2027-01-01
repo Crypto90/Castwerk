@@ -128,13 +128,22 @@ async def test_every_account_has_its_own_preview(desk):
 
 
 async def test_the_editor_shows_the_same(desk):
-    account, picture = desk.account("instagram", handle="castwerk"), await desk.file("square.png", "image", 640, 640)
-    desk.post([(account, "story", {"question": "Which one?", "answers": ["This", "That"], "link": "https://www.example.com/shop"})], [picture], text="")
+    account, picture = desk.account("facebook", handle="castwerk"), await desk.file("square.png", "image", 640, 640)
+    desk.post([(account, "story", {})], [picture], text="")
     page = await desk.visit("Owner", path="compose/1")
     preview = page.get_by_label("Preview", exact=True)
     await expect(preview.locator(".blur")).to_have_count(1)  # a square picture gets the shape of a story
-    await expect(preview).not_to_contain_text("example.com")  # Meta's interface has neither link stickers nor polls
-    await expect(preview).not_to_contain_text("That")
+
+
+async def test_the_link_sticker_of_a_story(desk):
+    account = desk.account("instagram", handle="castwerk")
+    picture, clip = await desk.file("square.png", "image", 640, 640), await desk.file("clip.mp4", "video", 90, 160, 3)
+    for file, options in ((picture, {"link": "https://www.example.com/shop"}), (picture, {"link": "https://example.com", "link_text": "To the shop"}), (clip, {"link": "https://example.com"})):
+        desk.post([(account, "story", options)], [file], text="")
+    for number, words in enumerate((["example.com"], ["To the shop"], []), 1):  # Meta has none for videos
+        page = await desk.visit("Owner", path=f"compose/{number}")
+        await expect(page.get_by_label("Preview", exact=True).locator(".by")).to_contain_text("castwerk")
+        await expect(page.get_by_label("Preview", exact=True).locator(".sticker")).to_have_text(words)
 
 
 async def test_a_file_that_the_browser_cannot_play_has_its_picture(desk, config, samples):

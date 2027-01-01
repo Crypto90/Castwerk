@@ -92,6 +92,7 @@ export const frame = {
   '{name} is connected': '{name} ist verbunden',
   '{name} is not signed in': '{name} ist nicht angemeldet',
   '{name} is not signed in yet': '{name} ist noch nicht angemeldet',
+  '{name} is not signed in there yet': '{name} ist dort noch nicht angemeldet',
   'Saved. Rehearse a post to be sure.': 'Gespeichert. Probe einen Beitrag, um sicherzugehen.',
   'Connected': 'Verbunden',
   'Not connected': 'Nicht verbunden',

@@ -28,8 +28,11 @@ export function Accounts() {
   const [edited, edit] = useSheet(managed)
   const [shown, show] = useSheet((account) => windows && managed(account))
   const [called, call] = useSheet(() => store.me.owner)
-  const open = async (account: Account) => {
-    if (await store.act(() => send(`/accounts/${account.id}/window`))) show(account)
+  const [second, setSecond] = useState('') // which of the other sign-ins the window is for
+  const open = async (account: Account, key = '') => {
+    if (!(await store.act(() => send(`/accounts/${account.id}/window${forSignIn(key)}`)))) return
+    setSecond(key)
+    show(account)
   }
   return (
     <>
@@ -47,20 +50,22 @@ export function Accounts() {
             <h2 className="brandline"><span className="swatch" style={{ background: brand.color }} />{brand.name}</h2>
             {!mine.includes(brand) && <p className="small muted">{t('A manager of this project connects its accounts.')}</p>}
             <div className="grid">
-              {accounts.map((account) => <AccountCard key={account.id} account={account} manager={mine.includes(brand)} onOpen={windows ? () => open(account) : undefined} onEdit={() => edit(account)} onPhone={store.me.owner ? () => call(account) : undefined} />)}
+              {accounts.map((account) => <AccountCard key={account.id} account={account} manager={mine.includes(brand)} onOpen={windows ? (key) => open(account, key) : undefined} onEdit={() => edit(account)} onPhone={store.me.owner ? () => call(account) : undefined} />)}
             </div>
           </section>
         )
       })}
       {edited && <EditSheet account={edited} brands={mine} onClose={() => edit()} />}
-      {shown && <WindowSheet account={shown} onClose={() => show()} />}
+      {shown && <WindowSheet account={shown} signIn={second} onClose={() => show()} />}
       {called && <PhoneSheet account={called} onClose={() => call()} />}
     </>
   )
 }
 
+const forSignIn = (key: string) => (key ? `?sign_in=${key}` : '')
+
 /** An editor sees the state of an account. `onOpen` and `onPhone` are missing for whoever may not do that. */
-function AccountCard({ account, manager, onOpen, onEdit, onPhone }: { account: Account; manager: boolean; onOpen?: () => void; onEdit: () => void; onPhone?: () => void }) {
+function AccountCard({ account, manager, onOpen, onEdit, onPhone }: { account: Account; manager: boolean; onOpen?: (key?: string) => void; onEdit: () => void; onPhone?: () => void }) {
   const store = useStore()
   const platform = store.platform(account.platform)
   const [busy, setBusy] = useState(false)
@@ -82,7 +87,8 @@ function AccountCard({ account, manager, onOpen, onEdit, onPhone }: { account: A
       </div>
       {account.status_note && <p className={`note ${connected ? 'warn' : 'bad'}`}>{account.status_note}</p>}
       {manager && <div className="row wrap">
-        {browser && onOpen && <button className={`btn small ${connected ? '' : 'main-action'}`} disabled={account.busy && !account.checking} onClick={onOpen}><Icon name="window" size={16} />{connected || account.window ? t('Open window') : t('Sign in')}</button>}
+        {browser && onOpen && <button className={`btn small ${connected ? '' : 'main-action'}`} disabled={account.busy && !account.checking} onClick={() => onOpen()}><Icon name="window" size={16} />{connected || account.window ? t('Open window') : t('Sign in')}</button>}
+        {browser && onOpen && platform!.sign_ins.map(({ key, label }) => <button key={key} className="btn small" disabled={account.busy && !account.checking} onClick={() => onOpen(key)}>{label}</button>)}
         {onPhone && platform?.types.some((type) => type.method === 'phone') && <button className={`btn small ${browser ? 'quiet' : ''}`} onClick={onPhone}><Icon name="phone" size={16} />{t('Phone')}</button>}
         {browser && onOpen && !connected && account.checked_at && <button className="btn small quiet" title={t('If the site shows you as signed in but Castwerk does not notice')} onClick={trust}>{t('I am signed in')}</button>}
         <button className="btn small quiet" disabled={busy || account.window} onClick={check}>{t('Check')}</button>
@@ -94,20 +100,22 @@ function AccountCard({ account, manager, onOpen, onEdit, onPhone }: { account: A
   )
 }
 
-function WindowSheet({ account, onClose }: { account: Account; onClose: () => void }) {
+function WindowSheet({ account, signIn, onClose }: { account: Account; signIn: string; onClose: () => void }) {
   const store = useStore()
+  const second = store.platform(account.platform)?.sign_ins.find(({ key }) => key === signIn)
   const [busy, setBusy] = useState(false)
   const finish = async () => {
     setBusy(true)
-    let found: Account | undefined
-    const ok = await store.act(async () => { found = await del<Account>(`/accounts/${account.id}/window`) })
+    let found: (Account & { signed_in?: boolean }) | undefined
+    const ok = await store.act(async () => { found = await del<Account>(`/accounts/${account.id}/window${forSignIn(second?.key ?? '')}`) })
     setBusy(false)
     if (!ok) return
-    store.say(found!.status === 'connected' ? t('{name} is connected', { name: account.label }) : t('{name} is not signed in yet', { name: account.label }), found!.status !== 'connected')
+    if (second) store.say(found!.signed_in ? t('Saved. Rehearse a post to be sure.') : t('{name} is not signed in there yet', { name: account.label }), !found!.signed_in)
+    else store.say(found!.status === 'connected' ? t('{name} is connected', { name: account.label }) : t('{name} is not signed in yet', { name: account.label }), found!.status !== 'connected')
     onClose()
   }
   return (
-    <Sheet title={account.label} wide={1180} lead={<Badge platform={store.platform(account.platform)} size={28} />} onClose={onClose} footer={
+    <Sheet title={second ? `${account.label}: ${second.label}` : account.label} wide={1180} lead={<Badge platform={store.platform(account.platform)} size={28} />} onClose={onClose} footer={
       <>
         <span className="small muted grow" style={{ minWidth: 200 }}>{t('This is a real browser inside Castwerk. Sign in as usual, with your second factor. Castwerk stores the session, never your password.')}</span>
         <button className="btn main-action" disabled={busy} onClick={finish}>{busy ? t('Checking …') : t('Done, close the window')}</button>

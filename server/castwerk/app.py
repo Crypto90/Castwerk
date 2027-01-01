@@ -32,7 +32,6 @@ from .compose import check_target
 from .config import Config
 from .db import Database
 from .events import Bus
-from .handout import Handout
 from .keys import ApiKeys, bearer
 from .keys import allowed as key_allowed
 from .language import CODES, HEADER, tr
@@ -42,9 +41,8 @@ from .people import EDITOR, MANAGER, MIN_PASSWORD, NOBODY, OPEN, Access, People,
 from .people import current as current_person
 from .phone import ADDRESS, Phone, PhoneError
 from .platforms import DRIVERS
-from .platforms.base import DriverError, files_in
+from .platforms.base import DriverError, SecondSignIn, files_in
 from .publisher import SETTINGS, Publisher, public_address
-from .renewal import Renewal, stamped
 from .vault import Sessions, Vault, check_password, hash_password
 
 LOG = logging.getLogger("castwerk")
@@ -306,8 +304,6 @@ def create_app(config: Config | None = None) -> FastAPI:
     phone = Phone(config, db)
     drawing = asyncio.Semaphore(2)  # thumbnails at the same time
     publisher = Publisher(config, db, bus, vault, browsers, pipeline, phone)
-    handout = publisher.handout = Handout(config.files_url, config.files_host, config.files_port)
-    renewal = Renewal(db, bus, vault)
     checks = checkup.Checkup(publisher)
     watchers = live.Watchers(db, bus, vault, publisher)
 
@@ -341,7 +337,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                     bus.send("accounts")
                 await asyncio.to_thread(pipeline.prune, db.setting("cache_gb", SETTINGS["cache_gb"]) * 1024 * MB)
                 await asyncio.to_thread(_prune_shots, config, db)
-                await renewal.sweep()
             except Exception:
                 LOG.exception("housekeeping failed")
 
@@ -357,15 +352,16 @@ def create_app(config: Config | None = None) -> FastAPI:
                 LOG.warning("this file system has no locks: make sure that only one Castwerk uses %s", config.data_dir)
             for leftover in (*config.media_dir.glob("part-*"), *config.cache_dir.glob("*.part.*")):
                 leftover.unlink(missing_ok=True)
-            for old in config.profiles_dir.glob("*/instagrapi.json"):  # from the time before _graph.py, it holds a session
+            # Stories on Instagram went through an unofficial library until January 2027. Its files hold a session.
+            for old in config.profiles_dir.glob("*/instagrapi.json"):
                 old.unlink(missing_ok=True)
-            db.run("DELETE FROM checks WHERE message LIKE 'The sign-in works. More cannot%'")  # a check of that time proves nothing now
+            db.run("DELETE FROM checks WHERE post_type='story' AND message LIKE 'The sign-in works. More cannot%'")  # it proved nothing else
             async with serving():
                 yield
 
     @asynccontextmanager
     async def serving():
-        tasks = [asyncio.create_task(job) for job in (publisher.run(), housekeeping(), checks.run(), watchers.run(), handout.run())]
+        tasks = [asyncio.create_task(job) for job in (publisher.run(), housekeeping(), checks.run(), watchers.run())]
         yield
         for task in tasks:
             task.cancel()
@@ -794,13 +790,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(409, "this platform is not supported any more")
         return driver
 
-    async def key_of(driver, account: dict) -> tuple[str, str]:
-        """Whom the key for some of the post types belongs to, and what is wrong with it."""
-        try:
-            handle = await driver.check_key(vault.open(account["secrets"]), account["options"])
-        except (DriverError, ValueError) as error:
-            return account["handle"], str(error)[:1000]
-        return handle, "" if handout.address else "the access token works, but stories also need CASTWERK_FILES_URL, see docs/INSTAGRAM.md"
+    def extra_sign_in(account: dict, key: str) -> SecondSignIn | None:
+        """The second page of a platform that wants its own sign-in, such as the one for stories on Instagram."""
+        if not key:
+            return None
+        found = next((more for more in driver_of(account).platform.sign_ins if more.key == key), None)
+        if found is None:
+            raise HTTPException(404, "this account has no such sign-in")
+        return found
 
     async def verify(account: dict) -> dict:
         """Test the stored credentials or the browser sign-in and remember the outcome."""
@@ -815,8 +812,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                 status = "connected"
             else:
                 status = "connected" if browsers.signed_in(account["id"], driver.platform.login_cookies) else "needs_login"
-                if driver.check_key and account["secrets"]:  # only some post types need it, so it says nothing about the sign-in
-                    handle, note = await key_of(driver, account)
         except (DriverError, PhoneError, ValueError) as error:
             # A platform that does not answer says nothing about the sign-in.
             status, note = "connected" if status == "connected" and getattr(error, "retry", False) else "needs_login", str(error)[:1000]
@@ -844,19 +839,15 @@ def create_app(config: Config | None = None) -> FastAPI:
         await own_server(body.secrets)
         account_id = db.insert(
             "accounts", brand_id=body.brand_id, platform=body.platform, label=body.label, options=without_phone(body.options),
-            secrets=sealed(body.platform, body.secrets), created_at=clock.iso(clock.now()),
+            secrets=vault.seal({k: v.strip() for k, v in body.secrets.items() if v.strip()}), created_at=clock.iso(clock.now()),
         )
         # A profile folder left over from an earlier account with this number must never be reused.
         await asyncio.to_thread(shutil.rmtree, browsers.profile(account_id), True)
         account = need("accounts", account_id)
-        if DRIVERS[body.platform].verify or DRIVERS[body.platform].check_key and account["secrets"]:
+        if DRIVERS[body.platform].verify:
             return await verify(account)
         bus.send("accounts")
         return show_account(account)
-
-    def sealed(platform: str, entered: dict, before: dict | None = None) -> str:
-        known = {key: value.strip() for key, value in entered.items() if value.strip()}
-        return vault.seal({**(before or {}), **stamped(DRIVERS[platform], known)})
 
     async def own_server(secrets: dict) -> None:
         """Some platforms run on a server of somebody's choice, and Castwerk shows what it answers."""
@@ -878,11 +869,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 current = vault.open(account["secrets"])
             except ValueError:
                 current = {}
-            values["secrets"] = sealed(account["platform"], changed, current)
+            values["secrets"] = vault.seal({**current, **changed})
         db.update("accounts", account_id, **values)
         bus.send("accounts")
         account = need("accounts", account_id)
-        return await verify(account) if changed and (driver_of(account).verify or driver_of(account).check_key) else show_account(account)
+        return await verify(account) if changed and driver_of(account).verify else show_account(account)
 
     @app.delete("/api/accounts/{account_id}")
     async def delete_account(account_id: int):
@@ -913,8 +904,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         return account is not None and person.may(account["brand_id"], MANAGER) and (person.owner or browsers.locked)
 
     @app.post("/api/accounts/{account_id}/window")
-    async def open_window(account_id: int):
+    async def open_window(account_id: int, sign_in: str = ""):
         account = need("accounts", account_id, MANAGER)
+        more = extra_sign_in(account, sign_in)
         if not may_look(account):
             raise HTTPException(403, NOT_LOCKED)
         platform = driver_of(account).platform
@@ -922,7 +914,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(409, "this platform needs no browser")
         try:
             async with publisher.for_the_user(account_id):
-                await browsers.open_for_human(account_id, platform.login_url)
+                url = more.url if more else platform.login_url
+                if more and browsers.occupied(account_id, url):
+                    raise HTTPException(409, "something else is open in the window of this account, finish it and close the window first")
+                await browsers.open_for_human(account_id, url)
         except BrowserBusy as error:
             raise HTTPException(409, str(error)) from error
         except BrowserError as error:
@@ -931,12 +926,14 @@ def create_app(config: Config | None = None) -> FastAPI:
         return show_account(account)
 
     @app.delete("/api/accounts/{account_id}/window")
-    async def close_window(account_id: int):
+    async def close_window(account_id: int, sign_in: str = ""):
         account = need("accounts", account_id, MANAGER)
+        more = extra_sign_in(account, sign_in)
         if browsers.lock(account_id).locked():
             raise HTTPException(409, "this account is in use right now")
         await browsers.stop(account_id)  # closing also makes Chromium write its cookies to disk
-        return await verify(account)
+        shown = await verify(account)
+        return {**shown, "signed_in": browsers.signed_in(account_id, more.cookies)} if more else shown
 
     @app.websocket("/api/accounts/{account_id}/screen")
     async def screen(socket: WebSocket, account_id: int):
@@ -1426,6 +1423,8 @@ def create_app(config: Config | None = None) -> FastAPI:
         else:
             db.update("targets", target_id, status="failed", error="Not posted", hint="", finished_at=stamp, committed_at=None)
         publisher.log(target_id, "Confirmed by you: it is online" if body.posted else "Confirmed by you: not posted")
+        if body.posted:
+            publisher.story_of(target_id)
         await put_away(target["account_id"])
         bus.send("posts")
         return need("targets", target_id)

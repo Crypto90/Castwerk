@@ -24,9 +24,6 @@ class Config:
     sandbox: str = field(default_factory=lambda: os.environ.get("CASTWERK_SANDBOX", "auto"))
     max_browsers: int = field(default_factory=lambda: max(1, _int("CASTWERK_MAX_BROWSERS", 2)))
     max_upload_mb: int = field(default_factory=lambda: _int("CASTWERK_MAX_UPLOAD_MB", 4096))
-    files_url: str = field(default_factory=lambda: os.environ.get("CASTWERK_FILES_URL", ""))  # see handout.py
-    files_host: str = field(default_factory=lambda: os.environ.get("CASTWERK_HOST", "127.0.0.1"))
-    files_port: int = field(default_factory=lambda: _int("CASTWERK_FILES_PORT", 8421))
     adb: str = field(default_factory=lambda: os.environ.get("CASTWERK_ADB", "adb"))
 
     def __post_init__(self) -> None:

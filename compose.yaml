@@ -16,15 +16,12 @@ services:
       # Only this computer can open Castwerk. To reach it from your phone or another computer, read
       # "Open it from other devices" in the README first, then set CASTWERK_BIND=0.0.0.0 in a file named .env
       - "${CASTWERK_BIND:-127.0.0.1}:${CASTWERK_PORT:-8420}:8420"
-      # Only for stories on Instagram, which fetches the file by itself: docs/INSTAGRAM.md. Without CASTWERK_FILES_URL nothing answers here.
-      - "${CASTWERK_BIND:-127.0.0.1}:${CASTWERK_FILES_PORT:-8421}:8421"
     volumes:
       - castwerk-data:/data
     environment:
       CASTWERK_MAX_BROWSERS: ${CASTWERK_MAX_BROWSERS:-2}
       CASTWERK_MAX_UPLOAD_MB: ${CASTWERK_MAX_UPLOAD_MB:-4096}
       CASTWERK_HTTPS: ${CASTWERK_HTTPS:-}
-      CASTWERK_FILES_URL: ${CASTWERK_FILES_URL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway" # BlueStacks or an emulator on this computer
     cap_drop: [ALL]

@@ -10,9 +10,6 @@ Description=Castwerk
 Image=localhost/castwerk:latest
 ContainerName=castwerk
 PublishPort=127.0.0.1:8420:8420
-# Stories on Instagram, see docs/INSTAGRAM.md:
-#PublishPort=127.0.0.1:8421:8421
-#Environment=CASTWERK_FILES_URL=https://files.example.org
 Volume=castwerk-data:/data
 DropCapability=all
 # Castwerk runs as a normal user and never holds this right. Naming it only opens the system call that Chromium's sandbox needs.

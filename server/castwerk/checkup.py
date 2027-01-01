@@ -41,10 +41,9 @@ LATEST = timedelta(hours=24)  # after this, the check of this week is left out
 TEXT, TITLE, LINK = "Castwerk check, nothing is published", "Castwerk check", "https://example.com"
 CLIP_SECONDS = 8
 TOGETHER = {"subreddit": ("flair",)}  # a flair belongs to its community, so both come from the same post
-NO_SECRET = ("server", "chat", "handle", "token_at")  # without these names a message says little
+NO_SECRET = ("server", "chat", "handle")  # without these names a message says little
 
 PASSED = "Everything worked up to the last step. Nothing was published."
-NO_KEY = "This needs an access token. Enter it in the settings of the account, then check again."
 NOT_STOPPED = "The driver did not stop before the last step."
 SIGNED_OUT = "This account is not connected. Sign in or renew its key, then check again."
 WINDOW = "The browser window of this account is open. Close it, then check again."
@@ -325,10 +324,7 @@ class Checkup:
         if _method(account, item.post_type) == "phone" and self._phone_taken(account["id"]):
             return PHONE_TAKEN
         platform = DRIVERS[account["platform"]].platform
-        kind = platform.type(item.post_type)
-        if kind.needs_key and not account["secrets"]:
-            return NO_KEY
-        return self._options(account, platform, kind)[1]
+        return self._options(account, platform, platform.type(item.post_type))[1]
 
     def _phone_taken(self, account_id: int) -> bool:
         phone = self.publisher.phone
@@ -374,7 +370,7 @@ class Checkup:
         except PostFirst:
             return None
         except StopBeforeSending as stop:
-            self.publisher._works(account["id"], kind)
+            self.publisher._works(account["id"])
             result = {"status": "passed", "message": PASSED, "hint": " ".join(warnings), "shot": getattr(stop, "shot", "")}
         except BrowserBusy:  # somebody opened the window a moment ago
             return {"status": "skipped", "message": WINDOW}
@@ -452,7 +448,7 @@ class Checkup:
             account=account, secrets=self.vault.open(account["secrets"]), post_type=kind.key, text=TEXT if kind.max_text else "", title=TITLE,
             link=LINK if kind.needs_link else "", options=options, files=files, config=self.publisher.config, browsers=self.browsers,
             phone=self.publisher.phone, mode="rehearse", log=log, _commit=never, _uncommit=lambda: None,
-            cover=await self.publisher.cover(kind, {"cover_at": options.get("cover_at")}, files), handout=self.publisher.handout,
+            cover=await self.publisher.cover(kind, {"cover_at": options.get("cover_at")}, files),
         )
 
     async def _media(self, kind: PostType) -> list[dict]:

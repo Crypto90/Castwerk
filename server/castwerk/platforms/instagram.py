@@ -1,7 +1,7 @@
-"""Instagram: posts, carousels and reels through the website, stories through Meta's official interface (see _graph.py).
+"""Instagram: posts, carousels and reels through the website, stories through Meta's Business Suite (see _business.py).
 
-The website has no way to post a story from a computer. Until January 2027 an unofficial library did it, which pretended to
-be a phone. Meta then signed people out everywhere and made them change their password, so nothing here may do that again.
+Until January 2027 an unofficial library posted the stories, which pretended to be a phone. Meta then signed a user out
+everywhere and made them change their passwords, so nothing here may do that again.
 """
 
 from __future__ import annotations
@@ -15,12 +15,13 @@ from playwright.async_api import Locator
 
 from ..media import MediaRule
 from ..web import Web, tab
-from . import _graph
+from . import _business
 from ._meta import Answers, close_popups, confirmed, created_media, signed_in, typed
 from ._page import length
 from .base import (
     COVER,
     COVER_AT,
+    STORY,
     Driver,
     Job,
     Option,
@@ -29,7 +30,6 @@ from .base import (
     PostType,
     Rejected,
     Result,
-    answers,
     left_out,
 )
 
@@ -50,6 +50,7 @@ EXTRAS = (
         help="On the Facebook account that is linked with Instagram. Leave it off if you also post to Facebook with Castwerk.",
     ),
     Option("ai_label", "Label as made with AI", kind="switch", default=False),
+    STORY,
 )
 
 
@@ -57,9 +58,7 @@ def measure(_post_type: str, text: str, _link: str, _options: dict) -> int:
     return length(typed(text))
 
 
-def problems(post_type: str, text: str, _link: str, options: dict) -> list[str]:
-    if post_type == "story":  # planned when stories still had them. Without its answers such a story makes no sense
-        return ["Meta's interface has no poll stickers, plan this story anew without the poll"] if answers(options) else []
+def problems(_post_type: str, text: str, _link: str, options: dict) -> list[str]:
     counts = {"the text": text, "the first comment": str(options.get("comment") or "")}
     counts = {name: len(re.findall(r"#\w", words)) for name, words in counts.items()}
     return [f"Instagram takes at most {HASHTAGS} hashtags, {name} has {count}" for name, count in counts.items() if count > HASHTAGS]
@@ -72,13 +71,11 @@ PLATFORM = Platform(
     method="browser",
     login_url="https://www.instagram.com/accounts/login/?hl=en",
     login_cookies=(("instagram.com", "sessionid"),),
+    sign_ins=(_business.SIGN_IN,),
     risk="medium",
     risk_note=(
         "Instagram's terms forbid automated access without permission. A few posts a day on your own account rarely"
         " cause trouble, but Instagram can sign you out, ask you to confirm your identity or limit the account."
-    ),
-    credentials=(
-        Option("token", "Access token for stories", help="Only for stories, from a Meta app of your own: docs/INSTAGRAM.md shows how. Castwerk renews it by itself."),
     ),
     daily_limit=8,
     min_gap_minutes=15,
@@ -120,14 +117,14 @@ PLATFORM = Platform(
                 min_count=1, max_count=1, min_aspect=9 / 16, max_aspect=9 / 16, target_aspect=9 / 16,
                 max_width=1080, video_mb=100, min_seconds=3, max_seconds=60,
             ),
+            options=(
+                Option("link", "Link sticker", help="Full address with https://, for a sticker that people can tap. Only on pictures. Empty = the link of the post."),
+                Option("link_text", "Text on the link sticker", max_length=25, help="Empty = the address."),
+            ),
             alt_text="",
-            method="token",  # there is no page to hand over, so the editor offers no assist mode
-            needs_key=True,
-            default_mode="auto",
             note=(
-                "Goes through Meta's official interface. It needs a professional account, an access token in the settings of the account"
-                " and an address where Instagram can fetch the file, docs/INSTAGRAM.md shows how. Meta offers no link stickers, polls and"
-                " highlights there. Stories cannot be handed over to you: they are always sent automatically."
+                "Stories go through Meta's Business Suite, which has a sign-in of its own: press “Sign in for stories” at your account once."
+                " It works with a professional account. Links only work on pictures, and polls, music and highlights only in the app."
             ),
         ),
     ),
@@ -172,6 +169,15 @@ async def publish(job: Job) -> Result:
             warnings.append("The first comment could not be added.")
         kind = "reel" if len(job.files) == 1 and job.files[0].kind == "video" else "p"
         return Result(f"{HOME}{kind}/{media['code']}/" if media.get("code") else "", warnings)
+
+
+async def _story(job: Job) -> Result:
+    if len(job.files) != 1:
+        raise Rejected("a story takes exactly one photo or video")
+    async with tab(job, f"{HOME}?hl=en") as web:
+        await signed_in(web, "create")
+        await close_popups(web)
+        return Result(*await _business.story(web, job, await _business.own_name(web)))
 
 
 async def _open_editor(web: Web) -> None:
@@ -340,18 +346,4 @@ async def _comment(web: Web, media: dict, text: str) -> bool:
         return False
 
 
-# ---------------------------------------------------------------- stories
-
-
-async def _story(job: Job) -> Result:
-    if job.mode == "assist":
-        raise Rejected("a story has no page on which you could press the button", hint="Set this post to automatic.")
-    warnings = []
-    if job.link:
-        warnings.append("Meta's interface has no link stickers, so the link was left out.")
-    if job.option("highlight"):
-        warnings.append("Meta's interface has no highlights. Add the story to yours in the app.")
-    return await _graph.story(job, warnings)
-
-
-DRIVER = Driver(PLATFORM, publish, check_key=_graph.check_key, renew=_graph.renew)
+DRIVER = Driver(PLATFORM, publish)
