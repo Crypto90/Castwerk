@@ -79,7 +79,7 @@ class Option:
 
     key: str
     label: str
-    kind: str = "text"  # text | textarea | select | switch | tags | answers (of a poll) | picture (of the media library)
+    kind: str = "text"  # text | textarea | select | switch | tags | answers (of a poll) | picture (of the media library) | place (on the picture)
     help: str = ""
     default: Any = ""
     choices: tuple[tuple[str, str], ...] = ()
@@ -126,6 +126,14 @@ def cover_second(options: dict) -> float | None:
     if text and not re.fullmatch(r"\d{1,5}(\.\d*)?", text):
         raise ValueError(text)
     return float(text) if text else None
+
+
+def place(value: Any) -> tuple[float, float]:
+    """A spot on the picture: how far its middle is from the left and from the top, in percent. Raises ValueError when it is none."""
+    numbers = re.fullmatch(r"\s*(\d{1,3}(?:\.\d{1,3})?)\s*,\s*(\d{1,3}(?:\.\d{1,3})?)\s*", str(value), re.A)
+    if not numbers or max(map(float, numbers.groups())) > 100:
+        raise ValueError(value)
+    return float(numbers[1]), float(numbers[2])
 
 
 # The platform needs a type called “story” for this. The scheduler makes the story, as a post of its own.

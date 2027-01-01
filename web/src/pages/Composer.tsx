@@ -389,7 +389,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
               <button className="btn" disabled={busy || waiting} onClick={() => save('draft')}>{t('Save as draft')}</button>
             </div>
           </section>
-          {active && activeType ? <PostPreview key={keyOf(active)} account={store.account(active.account_id)!} type={activeType} text={draft.text} title={draft.title} link={link} media={draft.media} options={active.options} live={draft.when === 'live' ? live : undefined} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
+          {active && activeType ? <PostPreview key={keyOf(active)} account={store.account(active.account_id)!} type={activeType} text={draft.text} title={draft.title} link={link} media={draft.media} options={active.options} live={draft.when === 'live' ? live : undefined} onPlace={(place) => change(active, { ...active.options, link_at: place })} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
         </aside>
       </div>
       {library && <LibrarySheet brand={brand.id} chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}

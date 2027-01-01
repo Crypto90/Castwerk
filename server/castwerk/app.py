@@ -80,6 +80,7 @@ class KnownOptions(BaseModel):
     media: list[int] | None = Field(default=None, max_length=50)
     cover: int | None = None
     cover_at: float | Annotated[str, Field(max_length=10)] | None = None
+    link_at: str | None = Field(default=None, max_length=20)
     alt: dict[str, str] | None = None
     answers: Annotated[list[Annotated[str, Field(max_length=1000)]], Field(max_length=50)] | Annotated[str, Field(max_length=10_000)] | None = None
     fit: Literal["", "auto", "blur", "crop", "none"] | None = None

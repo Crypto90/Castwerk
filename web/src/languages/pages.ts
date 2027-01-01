@@ -153,6 +153,8 @@ export const pages = {
   'Sound on': 'Ton an',
   'Sound off': 'Ton aus',
   'Place in the video': 'Stelle im Video',
+  'Drag it to where you want it': 'Zieh ihn dorthin, wo du ihn haben willst',
+  'Link sticker “{text}”. The arrow keys move it.': 'Link-Sticker „{text}“. Mit den Pfeiltasten lässt er sich verschieben.',
   'The file before': 'Vorige Datei',
   'The next file': 'Nächste Datei',
   'File': 'Datei',

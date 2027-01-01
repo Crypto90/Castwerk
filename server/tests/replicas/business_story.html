@@ -1,7 +1,7 @@
 <!doctype html><title>Meta Business Suite</title>
 <style>
 body{margin:0;font:14px sans-serif} [role=button],[role=combobox]{display:inline-block;padding:6px;cursor:pointer} #form{width:800px} #foot{position:fixed;bottom:0;left:0;right:0;background:#fff}
-[role=dialog]{position:fixed;inset:30px 100px;background:#eee;overflow:hidden} #canvas{position:absolute;left:600px;top:60px;width:331px;height:588px;background:#aaa} #canvas>div{position:absolute;width:0;height:0}
+[role=dialog]{position:fixed;inset:30px 100px;background:#eee;overflow:hidden} #canvas{position:absolute;left:520px;top:60px;width:514px;height:588px;background:linear-gradient(90deg,#444 92px,#aaa 92px 422px,#444 422px)} #canvas>div{position:absolute;width:0;height:0}
 #sticker{width:117px;height:39px;background:#222;color:#fff} #chip{width:90px;height:40px} #popover{position:fixed;left:240px;top:200px;width:360px;background:#ddd;z-index:3} #notice{inset:200px;z-index:5}
 </style>
 <div id="page"></div>
@@ -14,7 +14,7 @@ const scene = (document.cookie.match(/scene=([^;]+)/) || [])[1] || '', is = (...
 const wait = ms => new Promise(done => setTimeout(done, ms)), zero = '\u200b';
 const english = { add: 'Add photo/video', edit: 'Edit', remove: 'Remove', share: 'Share', cancel: 'Cancel', apply: 'Apply', photo: 'Edit photo', video: 'Edit video', more: 'More stickers', text: 'Custom sticker text' };
 const german = { add: 'Foto/Video hinzufügen', edit: 'Bearbeiten', remove: 'Entfernen', share: 'Teilen', cancel: 'Abbrechen', apply: 'Übernehmen', photo: 'Foto bearbeiten', video: 'Video bearbeiten', more: 'Weitere Sticker', text: 'Text für eigenen Sticker' };
-const say = is('german') ? german : english, state = { clicks: 0, link: '', text: '', low: 0, edited: false }, sticked = {};
+const say = is('german') ? german : english, state = { clicks: 0, link: '', text: '', at: null, edited: false }, sticked = {};
 const button = (id, name, more = '') => `<div role="button" id="${id}" tabindex="0" ${more}>${name}</div>`;
 const off = id => $(id).getAttribute('aria-disabled') === 'true';
 let file = null;
@@ -78,7 +78,7 @@ function sticker() {
   if ($('#sticker')) throw Error('only one link sticker per story');
   $('#canvas').firstChild.innerHTML = `<div id="sticker" data-interactable="|click||mousedown|"><span>Link</span></div>`;
   const shape = $('#sticker');
-  $('#canvas').firstChild.style.cssText = 'left:107px;top:275px';
+  $('#canvas').firstChild.style.cssText = 'left:198px;top:275px';
   document.body.insertAdjacentHTML('beforeend', `<div id="popover"><div><div role="heading">Add link sticker</div><label>Link<input type="text" id="url"></label>
     <label>${say.text}<span>∙</span>Optional<input type="text" id="words-of-it" maxlength="25"></label></div><div>${button('set', say.apply, 'aria-disabled="true"')}</div></div>`);
   $('#url').oninput = () => $('#set').setAttribute('aria-disabled', String(!/^https?:\/\/\S+\.\S+/.test($('#url').value) || is('refuses-link')));
@@ -90,9 +90,17 @@ function sticker() {
     $('#apply').removeAttribute('aria-disabled');
   };
   if (is('fixed-sticker')) return;
-  let from = null;
-  shape.onmousedown = e => { from = e.clientY; };
-  document.onmousemove = e => { if (from !== null) { $('#canvas').firstChild.style.top = `${275 + e.clientY - from}px`; sticked.low = +((275 + 20 + e.clientY - from) / 588).toFixed(2); } };
+  let from = null, last = null, x = 198, y = 275; // a movement only counts with the next one, so the last bit of it is lost
+  shape.onmousedown = e => { from = [x - e.clientX, y - e.clientY]; last = null; };
+  document.onmousemove = e => {
+    if (!from) return;
+    if (last) {
+      [x, y] = [from[0] + last.clientX, from[1] + last.clientY];
+      Object.assign($('#canvas').firstChild.style, { left: `${x}px`, top: `${y}px` });
+      sticked.at = [(x + 58.5 - 91.6) / 330.75 * 100, (y + 19.5) / 588 * 100];
+    }
+    last = e;
+  };
   document.onmouseup = () => { from = null; };
 }
 

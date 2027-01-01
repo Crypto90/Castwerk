@@ -8,7 +8,7 @@ from collections.abc import Callable
 from .db import Database
 from .media import check
 from .platforms import DRIVERS
-from .platforms.base import Option, PostType, answers, cover_second, text_limit
+from .platforms.base import Option, PostType, answers, cover_second, place, text_limit
 
 NO_SECOND = "the second for the cover has to be a number, for example 2.5"
 
@@ -116,6 +116,11 @@ def check_target(db: Database, post: dict, account: dict, post_type: str, option
             errors.append(f"{option.label}: “{value}” is not a valid choice")
         elif option.kind == "switch" and value not in (None, "") and not isinstance(value, bool):  # “false” as a text would count as yes
             errors.append(f"{option.label} has to be true or false")
+        elif option.kind == "place" and value not in (None, ""):
+            try:
+                place(value)
+            except ValueError:
+                errors.append(f"{option.label} has to be two numbers from 0 to 100, for example 50,74")
     if driver.platform.method == "browser" and not kind.method and account["status"] != "connected":
         notes.append("sign in to this account first")
     method = kind.method or driver.platform.method
