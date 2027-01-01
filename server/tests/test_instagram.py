@@ -362,9 +362,10 @@ async def test_what_a_video_cannot_have(make_job, samples):
     ("breaks", DriverError, "could not be processed"),
     ("refuses-link", PageChanged, "stayed disabled"),
     ("editor-stays", PageChanged, "link sticker"),
+    ("sticker-lost", PageChanged, "link sticker"),
 ])
 async def test_a_story_that_stays_here(make_job, samples, monkeypatch, scene, error, says):
-    monkeypatch.setattr(_business, "GONE", 2)
+    monkeypatch.setattr(_business, "GONE", 3)
     browsers = suite(scene=scene)
     job = make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, link="https://example.com")
     with pytest.raises(error, match=says):
