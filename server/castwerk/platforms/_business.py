@@ -24,7 +24,7 @@ HOME = "https://business.facebook.com/latest/home"
 COMPOSER = "https://business.facebook.com/latest/story_composer/?locale=en_US"
 SIGN_IN = SecondSignIn("stories", "Sign in for stories", HOME, (("facebook.com", "c_user"),))
 WAIT = 240  # seconds for the answer to a sent story, a video gets more
-SHOWN, ARRIVAL, GONE = 40, 120, 60  # seconds until the page is there, until a file is seen on it, and until its editor has closed
+SHOWN, ARRIVAL, GONE = 40, 120, 60  # seconds until the page is there, until a file is seen on it, and until an edited picture is
 LOW = 0.74  # where the link sticker goes, as a part of the height. Further down Instagram shows its own buttons.
 AGAIN = "Press “Sign in for stories” at this account and choose “Continue with Instagram” there."
 
@@ -33,6 +33,14 @@ OWN_PROFILE = """e => {
     for (let box = e.parentElement; box; box = box.parentElement) {
         const own = box.querySelector('a[href] img[alt*="rofil"]');
         if (own) return own.closest('a').getAttribute('href');
+    }
+    return '';
+}"""
+# The address of the small picture beside the button “Edit”. Nothing further up, where the accounts have theirs.
+SMALL = """e => {
+    for (let box = e; box && !box.querySelector('[role=combobox]'); box = box.parentElement) {
+        const small = box.querySelector('img');
+        if (small) return small.src;
     }
     return '';
 }"""
@@ -111,7 +119,14 @@ async def _add(web: Web, file: File, patience: float) -> None:
     await web.enabled("story_share", patience, "story_failed")  # it waits until Meta has processed the file
 
 
+async def _small(web: Web) -> str:
+    with suppress(PlaywrightError):  # the page makes this part anew at any time
+        return await web.locate("story_edit").filter(visible=True).first.evaluate(SMALL, timeout=1000)
+    return ""
+
+
 async def _add_link(web: Web, link: str, label: str) -> None:
+    before = await _small(web)
     await web.click("story_edit")
     await web.click("story_stickers")
     await web.click("story_link_sticker")
@@ -123,8 +138,13 @@ async def _add_link(web: Web, link: str, label: str) -> None:
         raise PageChanged("the page did not take the address for the link sticker", hint="Nothing was posted. Does the address work in a browser?")
     await _lower(web)
     await (await web.enabled("story_edit_apply", 10)).click()
-    if not await web.gone("story_editor", GONE):
-        raise PageChanged("the link sticker could not be added to the picture", hint="Nothing was posted.")
+    # For a moment “Share” still works with the picture as it was before. Only a new small picture shows that the sticker is part of it.
+    if await web.gone("story_editor", GONE) and before:
+        for _ in range(GONE * 4):
+            if await _small(web) not in ("", before):
+                return
+            await web.page.wait_for_timeout(250)
+    raise PageChanged("the link sticker could not be added to the picture", hint="Nothing was posted.")
 
 
 async def _lower(web: Web) -> None:
