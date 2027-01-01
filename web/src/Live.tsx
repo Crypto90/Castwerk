@@ -6,7 +6,21 @@ import { useStore } from './store'
 import type { PhoneState } from './types'
 import { Field, Icon, Switch } from './ui'
 
+const MAC = /^(Mac|iP)/.test(navigator.platform)
 const KEYS: [Text, number, string][] = [['Enter', 0xff0d, 'Enter'], ['Tab', 0xff09, 'Tab'], ['Backspace', 0xff08, 'Backspace']]
+
+/** Ctrl and a letter in the remote browser. `held`: whether the user holds Ctrl themselves and will let go of it later. */
+function press(rfb: RFB, letter: string, held = () => false) {
+  rfb.sendKey(0xffe3, 'ControlLeft', true)
+  rfb.sendKey(letter.charCodeAt(0), `Key${letter.toUpperCase()}`)
+  if (!held()) rfb.sendKey(0xffe3, 'ControlLeft', false)
+}
+
+/** Puts a text into the clipboard over there, which needs a moment, and then pastes it. */
+function insert(rfb: RFB, text: string, held?: () => boolean) {
+  rfb.clipboardPasteFrom(text)
+  setTimeout(() => press(rfb, 'v', held), 120)
+}
 
 /** The screen of the browser that runs inside the container. */
 export function BrowserScreen({ accountId }: { accountId: number }) {
@@ -29,8 +43,34 @@ export function BrowserScreen({ accountId }: { accountId: number }) {
     // Copying inside the remote browser reaches your own clipboard where the browser allows it.
     rfb.addEventListener('clipboard', (event) => navigator.clipboard?.writeText((event as CustomEvent<{ text: string }>).detail.text).catch(() => {}))
     remote.current = rfb
+
+    // Pasting right into the picture: this browser alone may read your clipboard, so it gets the keys for it and hands over the text.
+    const box = holder.current!
+    let control = false
+    const keys = (event: KeyboardEvent) => {
+      control = event.ctrlKey
+      const letter = event.key.toLowerCase()
+      if (MAC && (event.metaKey || event.key === 'Meta')) {
+        event.stopPropagation() // noVNC would press Alt over there
+        if (event.type !== 'keydown' || event.shiftKey || !['a', 'c', 'x', 'z'].includes(letter)) return
+        event.preventDefault()
+        press(rfb, letter)
+      } else if (!MAC && event.ctrlKey && !event.altKey && letter === 'v') event.stopPropagation()
+    }
+    const pasted = (event: ClipboardEvent) => {
+      const found = event.clipboardData?.getData('text/plain')
+      if (!found || !box.contains(document.activeElement)) return
+      event.preventDefault()
+      insert(rfb, found, () => control)
+    }
+    box.addEventListener('keydown', keys, true)
+    box.addEventListener('keyup', keys, true)
+    document.addEventListener('paste', pasted)
     return () => {
       current = false
+      box.removeEventListener('keydown', keys, true)
+      box.removeEventListener('keyup', keys, true)
+      document.removeEventListener('paste', pasted)
       if (open) rfb.disconnect()
     }
   }, [accountId, round])
@@ -38,19 +78,18 @@ export function BrowserScreen({ accountId }: { accountId: number }) {
   const paste = () => {
     const rfb = remote.current
     if (!rfb || !text) return
-    rfb.clipboardPasteFrom(text)
-    // Give the remote clipboard a moment, then press Ctrl+V there.
-    setTimeout(() => {
-      rfb.sendKey(0xffe3, 'ControlLeft', true)
-      rfb.sendKey(0x76, 'KeyV')
-      rfb.sendKey(0xffe3, 'ControlLeft', false)
-      rfb.focus()
-    }, 120)
+    insert(rfb, text)
+    rfb.focus()
     setText('')
   }
 
   return (
     <div className="stack">
+      <form className="row wrap above" onSubmit={(event) => { event.preventDefault(); paste() }}>
+        <input className="input grow" style={{ minWidth: 180 }} type="password" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} aria-label={t('Text to paste into the browser')} placeholder={t('Click a field in the window first. Then paste here, or right there')} />
+        <button className="btn" disabled={!text || state !== 'on'}>{t('Insert')}</button>
+        {KEYS.map(([label, code, name]) => <button key={label} type="button" className="btn quiet" onClick={() => remote.current?.sendKey(code, name)}>{t(label)}</button>)}
+      </form>
       <div className="screen">
         <div ref={holder} />
         {state !== 'on' && (
@@ -59,11 +98,6 @@ export function BrowserScreen({ accountId }: { accountId: number }) {
           </div>
         )}
       </div>
-      <form className="row wrap" onSubmit={(event) => { event.preventDefault(); paste() }}>
-        <input className="input grow" style={{ minWidth: 180 }} type="password" autoComplete="off" value={text} onChange={(e) => setText(e.target.value)} aria-label={t('Text to paste into the browser')} placeholder={t('Click a field above, then paste text or a password here')} />
-        <button className="btn" disabled={!text || state !== 'on'}>{t('Insert')}</button>
-        {KEYS.map(([label, code, name]) => <button key={label} type="button" className="btn quiet" onClick={() => remote.current?.sendKey(code, name)}>{t(label)}</button>)}
-      </form>
     </div>
   )
 }

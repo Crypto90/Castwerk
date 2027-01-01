@@ -80,7 +80,7 @@ async def house(config, interface):
             await page.goto(f"/#/{path}")
             return page
 
-        yield SimpleNamespace(db=db, visit=visit, user=user, second=second, account=account, problems=problems, people=People(db), ask=ask, give=give)
+        yield SimpleNamespace(app=app, db=db, visit=visit, user=user, second=second, account=account, problems=problems, people=People(db), ask=ask, give=give)
         await browser.close()
     server.should_exit = True
     await task

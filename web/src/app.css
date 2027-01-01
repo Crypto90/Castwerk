@@ -270,6 +270,8 @@ dialog[open] > .sheet { animation: rise .16s ease-out; }
 .choose button:hover { border-color: var(--signal); }
 .screen { background: #0c1311; aspect-ratio: 1360 / 900; width: 100%; position: relative; overflow: hidden; }
 .screen > div { width: 100%; height: 100%; }
+/* The window is often taller than the page. What it needs stays in sight below the title. */
+.above { position: sticky; top: 61px; z-index: 1; background: var(--panel); margin-block: -10px; padding-block: 10px; }
 .screen .cover { position: absolute; inset: 0; display: grid; place-items: center; color: #cfdad6; text-align: center; padding: 20px; }
 .mirror { display: block; margin: 0 auto; max-height: 68dvh; max-width: 100%; touch-action: none; border-radius: 12px; background: #0c1311; user-select: none; }
 .shown { display: grid; grid-template-columns: minmax(0, var(--view)) minmax(0, 1fr); gap: 26px; align-items: start; --tall: calc((100dvh - 200px) * 9 / 16); }
