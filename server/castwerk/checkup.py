@@ -41,7 +41,7 @@ LATEST = timedelta(hours=24)  # after this, the check of this week is left out
 TEXT, TITLE, LINK = "Castwerk check, nothing is published", "Castwerk check", "https://example.com"
 CLIP_SECONDS = 8
 TOGETHER = {"subreddit": ("flair",)}  # a flair belongs to its community, so both come from the same post
-NO_SECRET = ("server", "chat", "handle")  # without these names a message says little
+NO_SECRET = ("server", "chat", "handle", "token_at")  # without these names a message says little
 
 PASSED = "Everything worked up to the last step. Nothing was published."
 NO_KEY = "This needs an access token. Enter it in the settings of the account, then check again."

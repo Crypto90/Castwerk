@@ -359,6 +359,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 leftover.unlink(missing_ok=True)
             for old in config.profiles_dir.glob("*/instagrapi.json"):  # from the time before _graph.py, it holds a session
                 old.unlink(missing_ok=True)
+            db.run("DELETE FROM checks WHERE message LIKE 'The sign-in works. More cannot%'")  # a check of that time proves nothing now
             async with serving():
                 yield
 

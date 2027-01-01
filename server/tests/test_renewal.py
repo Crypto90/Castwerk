@@ -6,6 +6,7 @@ import pytest
 from test_backup import ok, opened, person, signed_in
 
 from castwerk import clock
+from castwerk.db import Database
 from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import Driver, DriverError, Rejected
 from castwerk.renewal import Renewal
@@ -111,12 +112,19 @@ async def test_a_token_entered_meanwhile_stays(desk, monkeypatch):
     assert desk.held()["token"] == "mine"
 
 
-async def test_the_session_of_the_old_library_is_deleted(config):
+async def test_what_the_old_library_left_is_deleted(config):
     from castwerk.app import create_app
 
     left = config.profiles_dir / "7" / "instagrapi.json"
     left.parent.mkdir(parents=True)
     left.write_text("{}")
+    db = Database(config.db_path)
+    brand = db.insert("brands", name="Marke", created_at="now")
+    number = db.insert("accounts", brand_id=brand, platform="instagram", label="Insta", created_at="now")
+    db.insert("checks", account_id=number, post_type="story", status="passed", message="The sign-in works. More cannot be checked here, because …")
+    db.insert("checks", account_id=number, post_type="reel", status="passed", message="Everything worked up to the last step. Nothing was published.")
+    db.close()
     app = create_app(config)
     async with app.router.lifespan_context(app):
         assert not left.exists() and left.parent.exists()
+        assert [row["post_type"] for row in app.state.publisher.db.all("SELECT post_type FROM checks")] == ["reel"]
