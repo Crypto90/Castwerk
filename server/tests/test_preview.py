@@ -78,7 +78,7 @@ async def test_a_reel_looks_like_on_the_phone(desk):
     assert "left-out" not in await preview.inner_text()
     assert await facts(sheet) == {
         "File": "90×160, 0:03, 1.5 MB", "Cover": "Second 1.5 of the video",
-        "Switched on": "Also share on Threads", "Switched off": "Also share on Facebook, Label as made with AI",
+        "Switched on": "Also share on Threads", "Switched off": "Also share on Facebook, Label as made with AI, Also as a story",
     }
     await button(sheet, "Show the whole text").click()
     await expect(button(sheet, "Show less")).to_be_visible()
@@ -137,11 +137,12 @@ async def test_the_editor_shows_the_same(desk):
 
 async def test_the_link_sticker_of_a_story(desk):
     account = desk.account("instagram", handle="castwerk")
-    picture, clip = await desk.file("square.png", "image", 640, 640), await desk.file("clip.mp4", "video", 90, 160, 3)
+    picture, clip = await desk.file("square.png", "image", 640, 640), await desk.file("clip.webm", "video", 90, 160, 3)
     for file, options in ((picture, {"link": "https://www.example.com/shop"}), (picture, {"link": "https://example.com", "link_text": "To the shop"}), (clip, {"link": "https://example.com"})):
         desk.post([(account, "story", options)], [file], text="")
+    page = await desk.visit("Owner")
     for number, words in enumerate((["example.com"], ["To the shop"], []), 1):  # Meta has none for videos
-        page = await desk.visit("Owner", path=f"compose/{number}")
+        await page.goto(f"/#/compose/{number}")
         await expect(page.get_by_label("Preview", exact=True).locator(".by")).to_contain_text("castwerk")
         await expect(page.get_by_label("Preview", exact=True).locator(".sticker")).to_have_text(words)
 
