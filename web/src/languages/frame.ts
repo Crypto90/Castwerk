@@ -62,6 +62,7 @@ export const frame = {
   'Answer {number}': 'Antwort {number}',
   'Remove answer {number}': 'Antwort {number} entfernen',
   'Add an answer': 'Antwort hinzufügen',
+  'Back to the usual place': 'Zurück an den üblichen Platz',
   'Up to {count}, each with up to {length} characters.': 'Bis zu {count}, jede mit höchstens {length} Zeichen.',
   'The same for all polls of this post.': 'Gilt für alle Umfragen dieses Beitrags.',
 

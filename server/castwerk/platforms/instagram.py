@@ -120,6 +120,10 @@ PLATFORM = Platform(
             options=(
                 Option("link", "Link sticker", help="Full address with https://, for a sticker that people can tap. Only on pictures. Empty = the link of the post."),
                 Option("link_text", "Text on the link sticker", max_length=25, help="Empty = the address."),
+                Option(
+                    "link_at", "Place of the link sticker", kind="place", default="50,74",
+                    help="Drag the sticker in the preview to where you want it. The arrow keys move it too.",
+                ),
             ),
             alt_text="",
             note=(

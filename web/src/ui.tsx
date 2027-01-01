@@ -161,6 +161,15 @@ function Answers({ id, option, values, onChange }: { id: string; option: Option;
   )
 }
 
+/** A place on the picture. The preview is where it is chosen, so here is only the way back. The button is always there, or the preview would jump. */
+const PlaceField = ({ option, moved, onReset }: { option: Option; moved: boolean; onReset: () => void }) => (
+  <div className="field">
+    <span className="label">{option.label}</span>
+    <button type="button" className="btn small" style={{ justifySelf: 'start' }} disabled={!moved} onClick={onReset}>{t('Back to the usual place')}</button>
+    <span className="help">{option.help}</span>
+  </div>
+)
+
 /** Renders the form fields a platform describes. `picture` draws the field for a picture of the library. */
 export function OptionFields({ options, values, onChange, secret, picture }: { options: Option[]; values: Options; onChange: (values: Options) => void; secret?: boolean; picture?: (option: Option) => ReactNode }) {
   const set = (key: string, value: unknown) => onChange({ ...values, [key]: value })
@@ -169,6 +178,7 @@ export function OptionFields({ options, values, onChange, secret, picture }: { o
       {options.map((option) => {
         const value = values[option.key] ?? option.default ?? ''
         if (option.kind === 'picture') return <Fragment key={option.key}>{picture?.(option)}</Fragment>
+        if (option.kind === 'place') return <PlaceField key={option.key} option={option} moved={!!value && value !== option.default} onReset={() => set(option.key, '')} />
         if (option.kind === 'switch') return <Switch key={option.key} label={option.label} help={option.help} checked={Boolean(value)} onChange={(v) => set(option.key, v)} />
         return (
           <Field key={option.key} label={option.label} help={option.help} required={option.required}>

@@ -356,7 +356,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
           )}
         </div>
 
-        <aside className="preview-side">
+        <aside ref={measure} className="preview-side">
           <section className="panel stack" aria-label={t('When')}>
             <Segmented pairs label={t('When')} value={draft.when} onChange={(when) => set({ when })} options={[['schedule', t('At a time')], ['queue', t('Next free slot')], ['live', t('When I go live')], ['now', t('Now')]]} />
             {draft.when === 'schedule' && (
@@ -389,12 +389,20 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
               <button className="btn" disabled={busy || waiting} onClick={() => save('draft')}>{t('Save as draft')}</button>
             </div>
           </section>
-          {active && activeType ? <PostPreview key={keyOf(active)} account={store.account(active.account_id)!} type={activeType} text={draft.text} title={draft.title} link={link} media={draft.media} options={active.options} live={draft.when === 'live' ? live : undefined} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
+          {active && activeType ? <PostPreview key={keyOf(active)} account={store.account(active.account_id)!} type={activeType} text={draft.text} title={draft.title} link={link} media={draft.media} options={active.options} live={draft.when === 'live' ? live : undefined} onPlace={(place) => change(active, { ...active.options, link_at: place })} /> : <div className="panel muted small">{t('Choose where the post goes to see how it will look.')}</div>}
         </aside>
       </div>
       {library && <LibrarySheet brand={brand.id} chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}
     </>
   )
+}
+
+/** Tells the styles how tall something is. */
+const measure = (box: HTMLElement | null) => {
+  if (!box) return
+  const watch = new ResizeObserver(() => box.style.setProperty('--own', `${box.offsetHeight}px`))
+  watch.observe(box)
+  return () => watch.disconnect()
 }
 
 /** Nothing can be posted yet. Only a manager can do something about it. */

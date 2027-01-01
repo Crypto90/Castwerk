@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { GoneTile, pages } from './Dropzone'
 import { fileAddress } from './installation'
 import { t } from './language'
@@ -32,7 +32,7 @@ const THREADS = ['x', 'threads', 'bluesky', 'mastodon']
 /** After how many lines the feed cuts a text, roughly. */
 const LINES: Record<string, number> = { instagram: 2, pinterest: 2, linkedin: 3, facebook: 5 }
 
-export function PostPreview({ live, ...shown }: Shown & { /** Only for a post that waits for the stream */ live?: LiveState }) {
+export function PostPreview({ live, onPlace, ...shown }: Shown & { /** Only for a post that waits for the stream */ live?: LiveState; /** Where the link sticker was moved to, if it can be moved here */ onPlace?: (place: string) => void }) {
   const store = useStore()
   const [page, setPage] = useState(0)
   const { account, type } = shown
@@ -89,7 +89,9 @@ export function PostPreview({ live, ...shown }: Shown & { /** Only for a post th
         <div className={`veil ${story ? 'story' : ''}`}>
           {story && <i className="passed" />}
           {story && <div className="row by">{name}</div>}
-          {story && platform === 'instagram' && link && item?.kind === 'image' && <span className="sticker"><Icon name="link" size={14} />{String(options.link_text ?? '').trim() || link.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}</span>}
+          {story && platform === 'instagram' && link && item?.kind === 'image' && (
+            <Sticker text={String(options.link_text ?? '').trim() || link.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]} at={String(options.link_at ?? '') || String(type.options.find((option) => option.key === 'link_at')?.default)} onPlace={onPlace} />
+          )}
           {!story && (
             <>
               <div className="rail" aria-hidden><Icon name="heart" size={24} /><Icon name="talk" size={24} /><Icon name="send" size={24} /><Icon name="more" size={24} /></div>
@@ -146,6 +148,57 @@ export function PostPreview({ live, ...shown }: Shown & { /** Only for a post th
       {!said && !stage && !poll && <div className="copy muted">{t('Nothing to show yet.')}</div>}
       {filled}
     </section>
+  )
+}
+
+/** Instagram shows its own things above and below. The same numbers are in the driver, platforms/_business.py. */
+const [HIGHEST, LOWEST] = [13, 87]
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+
+/** The link sticker of a story, as large as on the real one. `at` is its middle, in percent from the left and from the top. */
+function Sticker({ text, at, onPlace }: { text: string; at: string; onPlace?: (place: string) => void }) {
+  const [held, setHeld] = useState<{ x: number; y: number; from: [number, number] } | null>(null)
+  const [left, top] = at.split(',').map(Number)
+  const { x, y } = held ?? { x: left || 0, y: top || 0 }
+  const inside = (box: HTMLElement, x: number, y: number) => {
+    const edge = Math.ceil((box.offsetWidth / box.parentElement!.offsetWidth) * 50) + 1
+    return { x: Math.round(Math.max(edge, Math.min(x, 100 - edge))), y: Math.round(Math.max(HIGHEST, Math.min(y, LOWEST))) }
+  }
+  const style = { '--x': x, '--y': Math.max(HIGHEST, Math.min(y, LOWEST)) } as React.CSSProperties
+  const inner = <><Icon name="link" size={14} /><span className="clip">{text}</span></>
+  if (!onPlace) return <span className="sticker" style={style}>{inner}</span>
+
+  const press = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.button) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setHeld({ ...inside(event.currentTarget, x, y), from: [event.clientX, event.clientY] })
+  }
+  const move = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!held) return
+    const wide = event.currentTarget.parentElement!.offsetWidth
+    const to = inside(event.currentTarget, left + ((event.clientX - held.from[0]) / wide) * 100, top + ((event.clientY - held.from[1]) / wide) * (900 / 16))
+    setHeld({ ...to, x: Math.abs(to.x - 50) < 3 ? 50 : to.x, from: held.from }) // the middle is easy to hit
+  }
+  const release = () => {
+    if (held && `${held.x},${held.y}` !== at) onPlace(`${held.x},${held.y}`)
+    setHeld(null)
+  }
+  const step = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const way = ARROWS[event.key]
+    if (!way) return
+    event.preventDefault()
+    const far = event.shiftKey ? 5 : 1
+    const to = inside(event.currentTarget, x + way[0] * far, y + way[1] * far)
+    onPlace(`${to.x},${to.y}`)
+  }
+  return (
+    <>
+      {held?.x === 50 && <i className="middle" />}
+      <button
+        type="button" className={`sticker ${held ? 'held' : ''}`} style={style} title={t('Drag it to where you want it')} aria-label={t('Link sticker “{text}”. The arrow keys move it.', { text })}
+        onPointerDown={press} onPointerMove={move} onPointerUp={release} onPointerCancel={() => setHeld(null)} onKeyDown={step}
+      >{inner}</button>
+    </>
   )
 }
 
@@ -246,7 +299,7 @@ export function Facts(shown: Shown) {
       if (item?.kind !== 'video') continue
       const second = Number(String(options.cover_at ?? '').replace(',', '.'))
       rows.push([label, value ? store.file(value as number)?.name ?? t('Not there any more') : second > 0 ? t('Second {second} of the video', { second: decimal(second) }) : account.platform === 'youtube' ? t('YouTube chooses one') : t('The beginning of the video')])
-    } else if (!['cover_at', 'title', 'question', 'answers'].includes(key) && value) { // the preview shows these
+    } else if (kind !== 'place' && !['cover_at', 'title', 'question', 'answers'].includes(key) && value) { // the preview shows these
       rows.push([label, kind === 'select' ? choices.find((choice) => choice.value === String(value))?.label ?? String(value) : Array.isArray(value) ? value.join(', ') : String(value)])
     }
   }

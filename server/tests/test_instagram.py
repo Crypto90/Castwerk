@@ -334,14 +334,25 @@ async def test_link_sticker(make_job, samples, scene, options, link, wanted):
     browsers = suite(scene=scene)
     result = await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, options=options, link=link))
     sent = story_of(browsers)
-    assert (sent["link"], sent["text"]) == wanted and sent["edited"] and 0.7 < sent["low"] < 0.8  # below the middle
+    assert (sent["link"], sent["text"]) == wanted and sent["edited"] and sent["at"] == pytest.approx([50, 74], abs=1.5)  # below the middle
     assert not result.warnings
+
+
+@pytest.mark.parametrize(("wanted", "got"), [
+    ("25,30", (25, 30)), ("70.5, 60", (70.5, 60)),
+    ("0,0", (18.7, 13)), ("100,100", (81.3, 87)),  # never over the edge, nor where Instagram shows its own things
+])
+async def test_the_place_of_the_sticker(make_job, samples, wanted, got):
+    browsers = suite()
+    result = await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, options={"link_at": wanted}, link="https://example.com"))
+    assert story_of(browsers)["at"] == pytest.approx(got, abs=1.5) and not result.warnings
 
 
 async def test_a_sticker_that_cannot_be_moved_stays_in_the_middle(make_job, samples):
     browsers = suite(scene="fixed-sticker")
-    await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, link="https://example.com"))
-    assert story_of(browsers)["link"] == "https://example.com" and story_of(browsers)["low"] == 0
+    result = await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, link="https://example.com"))
+    assert story_of(browsers)["link"] == "https://example.com" and story_of(browsers)["at"] is None
+    assert ["could not be moved" in warning for warning in result.warnings] == [True]
 
 
 async def test_what_a_video_cannot_have(make_job, samples):
@@ -429,6 +440,11 @@ def test_what_the_editor_says_about_a_story():
     assert check("instagram", "story", media=[1])["errors"] == []
     assert check("instagram", "story", {"link": "example.com"}, media=[1])["errors"] == ["the link has to start with https://"]
     assert check("instagram", "story", {"link_text": "x" * 26}, media=[1])["errors"] == ["Text on the link sticker is too long (limit 25)"]
+    for fine in ("50,74", " 0 , 100 ", "12.5,80", "", None):
+        assert check("instagram", "story", {"link_at": fine}, media=[1])["errors"] == []
+    for wrong in ("50", "50,101", "-5,50", "50;74", "50,74,3", "middle", "٥٠,٧٤", 50):
+        (error,) = check("instagram", "story", {"link_at": wrong}, media=[1])["errors"]
+        assert error.startswith("Place of the link sticker has to be two numbers")
     assert check("instagram", "reel", {"story": True}, media=[2])["errors"] == []
     assert check("instagram", "post", {"story": "yes"}, media=[1])["errors"] == ["Also as a story has to be true or false"]
 

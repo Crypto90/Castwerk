@@ -18,14 +18,15 @@ from playwright.async_api import Request
 
 from ..web import Web
 from ._meta import Answers, confirmed, refuse
-from .base import File, Job, NeedsOtherLogin, PageChanged, Rejected, SecondSignIn
+from .base import File, Job, NeedsOtherLogin, PageChanged, Rejected, SecondSignIn, place
 
 HOME = "https://business.facebook.com/latest/home"
 COMPOSER = "https://business.facebook.com/latest/story_composer/?locale=en_US"
 SIGN_IN = SecondSignIn("stories", "Sign in for stories", HOME, (("facebook.com", "c_user"),))
 WAIT = 240  # seconds for the answer to a sent story, a video gets more
 SHOWN, ARRIVAL, GONE = 40, 120, 60  # seconds until the page is there, until a file is seen on it, and until an edited picture is
-LOW = 0.74  # where the link sticker goes, as a part of the height. Further down Instagram shows its own buttons.
+PLACE = "50,74"  # where the link sticker goes when nobody has chosen: below the middle, where most pictures say something
+HIGHEST, LOWEST = 13, 87  # above and below, Instagram shows its own things. The same numbers are in web/src/Preview.tsx.
 AGAIN = "Press “Sign in for stories” at this account and choose “Continue with Instagram” there."
 
 # The own picture in the sidebar leads to the own profile. The first one above the button for new posts belongs to that sidebar.
@@ -44,11 +45,11 @@ SMALL = """e => {
     }
     return '';
 }"""
-# The whole picture around the sticker, which is the first thing above it that is as tall as a phone.
+# The whole picture around the sticker. The first thing above it that is as tall as a phone may be wider, with the picture in its middle.
 PICTURE = """e => {
     while (e && e.getBoundingClientRect().height < 300) e = e.parentElement;
-    const box = e && e.getBoundingClientRect();
-    return box && [box.y, box.height, innerHeight];
+    const box = e && e.getBoundingClientRect(), width = box && box.height * 9 / 16;
+    return box && [box.x + (box.width - width) / 2, box.y, width, box.height, innerHeight];
 }"""
 
 
@@ -73,7 +74,8 @@ async def story(web: Web, job: Job, name: str) -> tuple[str, list[str]]:
     await _check_account(web, name)
     await _add(web, file, job.patience)
     if link and file.kind == "image":
-        await _add_link(web, link, label)
+        if not await _add_link(web, link, label, place(job.option("link_at", PLACE))):
+            warnings.append("The link sticker could not be moved to its place. Look where it is now.")
     button = await web.enabled("story_share", job.patience, "story_failed")
     await _check_account(web, name)
     await button.click(trial=True)  # a window in front of it has to show up now and not after commit()
@@ -125,7 +127,8 @@ async def _small(web: Web) -> str:
     return ""
 
 
-async def _add_link(web: Web, link: str, label: str) -> None:
+async def _add_link(web: Web, link: str, label: str, spot: tuple[float, float]) -> bool:
+    """Returns whether the sticker is where it should be."""
     before = await _small(web)
     await web.click("story_edit")
     await web.click("story_stickers")
@@ -136,29 +139,37 @@ async def _add_link(web: Web, link: str, label: str) -> None:
     await (await web.enabled("story_link_apply", 10)).click()
     if not await web.gone("story_link", 10):
         raise PageChanged("the page did not take the address for the link sticker", hint="Nothing was posted. Does the address work in a browser?")
-    await _lower(web)
+    placed = await _move(web, *spot)
     await (await web.enabled("story_edit_apply", 10)).click()
     # For a moment “Share” still works with the picture as it was before. Only a new small picture shows that the sticker is part of it.
     if await web.gone("story_editor", GONE) and before:
         for _ in range(GONE * 4):
             if await _small(web) not in ("", before):
-                return
+                return placed
             await web.page.wait_for_timeout(250)
     raise PageChanged("the link sticker could not be added to the picture", hint="Nothing was posted.")
 
 
-async def _lower(web: Web) -> None:
-    """The sticker lands in the middle, where most pictures say something. It works there too, so this may fail."""
-    with suppress(PlaywrightError):
+async def _move(web: Web, across: float, down: float) -> bool:
+    """Drag the sticker to its place. A link works anywhere, so this may fail."""
+    with suppress(PlaywrightError, TypeError):  # there is no picture or no sticker to measure
         sticker, mouse = web.locate("story_sticker").filter(visible=True).last, web.page.mouse
-        top, height, window = await sticker.evaluate(PICTURE, timeout=5000)
-        box = await sticker.bounding_box(timeout=5000)
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        await mouse.move(x, y)
-        await mouse.down()
-        await mouse.move(x, min(top + height * LOW, window - 150), steps=12)  # the buttons of the editor cover the lower end
-        await mouse.up()
-        await web.page.wait_for_timeout(500)
+        for _ in range(4):  # the page loses the last bit of a movement, the next one makes up for it
+            left, top, width, height, window = await sticker.evaluate(PICTURE, timeout=5000)
+            box = await sticker.bounding_box(timeout=5000)
+            x, y, edge = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, box["width"] / 2 + width / 100
+            to_x = max(left + edge, min(left + width * across / 100, left + width - edge))
+            to_y = min(top + height * max(HIGHEST, min(down, LOWEST)) / 100, window - 100)  # the buttons of the editor cover the lower end
+            if max(abs(to_x - x), abs(to_y - y)) < 4:
+                return True
+            await mouse.move(x, y)
+            await mouse.down()
+            await mouse.move(to_x, to_y, steps=12)
+            await web.page.wait_for_timeout(100)
+            await mouse.move(to_x, to_y)
+            await mouse.up()
+            await web.page.wait_for_timeout(400)
+    return False
 
 
 def _creates(request: Request) -> bool:
