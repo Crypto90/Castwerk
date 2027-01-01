@@ -951,6 +951,54 @@ async def test_confirm(client, status, allowed, posted):
         assert row["committed_at"] == "2026-01-01T00:00:00Z"  # the daily limit counts from the real time
 
 
+async def test_a_post_that_you_confirm_gets_its_story(client):
+    account = await add_account(client, platform="instagram")
+    post = await ok(client.post("/api/posts", json=body(account, action="draft")))
+    target = post["targets"][0]["id"]
+    client.db.run("UPDATE posts SET media='[1]'")
+    for posted in (False, True):
+        client.db.run("UPDATE targets SET status='uncertain', options=?", json.dumps({"story": True}))
+        await ok(client.post(f"/api/targets/{target}/confirm", json={"posted": posted}))
+        assert len(client.db.all("SELECT id FROM targets WHERE post_type='story'")) == posted
+
+
+async def test_the_second_sign_in(client, monkeypatch):
+    """Stories on Instagram need a page with a sign-in of its own. It opens in the same browser."""
+    browsers, shown = client.app.state.browsers, []
+
+    async def start(account_id, urls, debug):
+        session = Session(account_id, 20, Path("/nowhere/vnc"), 1 if debug else 0, [])
+        browsers.sessions[account_id] = session
+        shown.append(urls[0] if urls else "")
+        return session
+
+    monkeypatch.setattr(browsers, "_start", start)
+    account = await add_account(client, platform="instagram")
+    window = f"/api/accounts/{account}/window"
+    platform = next(one for one in await ok(client.get("/api/platforms")) if one["key"] == "instagram")
+    assert platform["sign_ins"] == [{"key": "stories", "label": "Sign in for stories"}]
+    await ok(client.post(window))
+    await ok(client.post(window))
+    assert len(shown) == 1 and "instagram.com" in shown[0]
+    await refused(client.post(window, params={"sign_in": "stories"}), 409, "close the window first")  # somebody is about to look at it
+    browsers.arrived(account)
+    await ok(client.post(window, params={"sign_in": "stories"}))  # nobody looks at the first page any more
+    assert len(shown) == 2 and "business.facebook.com" in shown[1]
+    await refused(client.post(window, params={"sign_in": "else"}), 404, "no such sign-in")
+    await refused(client.post(f"/api/accounts/{await add_account(client, platform='web')}/window", params={"sign_in": "stories"}), 404)
+
+    asked = []
+    monkeypatch.setattr(browsers, "signed_in", lambda account_id, cookies: asked.append(cookies) or "facebook.com" in str(cookies))
+    closed = await ok(client.delete(window, params={"sign_in": "stories"}))
+    assert closed["signed_in"] is True and closed["status"] == "needs_login"  # each has its own answer
+    assert "signed_in" not in await ok(client.delete(window))
+
+    await start(account, [], debug=True)  # a post that waits for its button stays where it is
+    await refused(client.post(window, params={"sign_in": "stories"}), 409, "close the window first")
+    await ok(client.post(window))
+    assert len(shown) == 3
+
+
 async def test_rehearse_and_assist(client, fake):
     account = await add_account(client)
     draft = await ok(client.post("/api/posts", json=body(account, action="draft")))

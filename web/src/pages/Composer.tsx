@@ -493,7 +493,7 @@ function fitting({ rule }: PostType, files: Media[]): number[] | null {
   return kept.length && kept.length < files.length ? kept.map((item) => item.id) : null
 }
 
-/** A post that is a poll. A story may carry one too, but has a question of its own. */
+/** A post that is a poll. */
 const isPoll = (type?: PostType) => !!type?.options.some((option) => option.kind === 'answers' && option.required)
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)

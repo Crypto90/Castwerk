@@ -89,8 +89,7 @@ export function PostPreview({ live, ...shown }: Shown & { /** Only for a post th
         <div className={`veil ${story ? 'story' : ''}`}>
           {story && <i className="passed" />}
           {story && <div className="row by">{name}</div>}
-          {story && platform === 'instagram' && link && <span className="sticker"><Icon name="link" size={14} />{link.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}</span>}
-          {story && poll && <div className="sticker asked">{poll}</div>}
+          {story && platform === 'instagram' && link && item?.kind === 'image' && <span className="sticker"><Icon name="link" size={14} />{String(options.link_text ?? '').trim() || link.replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}</span>}
           {!story && (
             <>
               <div className="rail" aria-hidden><Icon name="heart" size={24} /><Icon name="talk" size={24} /><Icon name="send" size={24} /><Icon name="more" size={24} /></div>

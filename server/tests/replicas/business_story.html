@@ -1,0 +1,95 @@
+<!doctype html><title>Meta Business Suite</title>
+<style>
+body{margin:0;font:14px sans-serif} [role=button],[role=combobox]{display:inline-block;padding:6px;cursor:pointer} #form{width:800px} #foot{position:fixed;bottom:0;left:0;right:0;background:#fff}
+[role=dialog]{position:fixed;inset:30px 100px;background:#eee;overflow:hidden} #canvas{position:absolute;left:600px;top:60px;width:331px;height:588px;background:#aaa} #canvas>div{position:absolute;width:0;height:0}
+#sticker{width:117px;height:39px;background:#222;color:#fff} #chip{width:90px;height:40px} #popover{position:fixed;left:240px;top:200px;width:360px;background:#ddd;z-index:3} #notice{inset:200px;z-index:5}
+</style>
+<div id="page"></div>
+<script>
+// Behaves like business.facebook.com/latest/story_composer as seen in January 2027: the file field only exists for the click on
+// the button and is never part of the page, “Share” waits until the file is processed, the sticker has a form of its own outside
+// of the editor, and the page says that the story is being shared before anybody has answered.
+const scene = (document.cookie.match(/scene=([^;]+)/) || [])[1] || '', is = (...names) => names.includes(scene), $ = s => document.querySelector(s);
+const wait = ms => new Promise(done => setTimeout(done, ms)), zero = '\u200b';
+const english = { add: 'Add photo/video', edit: 'Edit', remove: 'Remove', share: 'Share', cancel: 'Cancel', apply: 'Apply', photo: 'Edit photo', video: 'Edit video', more: 'More stickers', text: 'Custom sticker text' };
+const german = { add: 'Foto/Video hinzufügen', edit: 'Bearbeiten', remove: 'Entfernen', share: 'Teilen', cancel: 'Abbrechen', apply: 'Übernehmen', photo: 'Foto bearbeiten', video: 'Video bearbeiten', more: 'Weitere Sticker', text: 'Text für eigenen Sticker' };
+const say = is('german') ? german : english, state = { clicks: 0, link: '', text: '', low: 0, edited: false };
+const button = (id, name, more = '') => `<div role="button" id="${id}" tabindex="0" ${more}>${name}</div>`;
+const off = id => $(id).getAttribute('aria-disabled') === 'true';
+let file = null;
+
+if (is('nobody')) $('#page').textContent = 'Select a Facebook Page or Instagram profile in Meta Business Suite, then try creating a story again.';
+else if (is('login-here')) $('#page').innerHTML = button('fb', 'Continue with Facebook') + button('ig', 'Continue with Instagram');
+else setTimeout(compose, 500);
+
+function compose() {
+  const who = is('other-account') ? 'somebody.else' : is('with-page') ? 'castwerk' : 'Castwerk';
+  $('#page').innerHTML = `<div role="button" aria-label="Edit sidebar navigation" id="sidebar">${say.edit}</div><div id="form"><div role="heading">Create story</div>
+    <span id="to">Share to</span><div role="combobox" aria-labelledby="to">${zero}<img alt=""><img alt="Instagram">${is('with-page') ? '<img alt="Facebook">' : ''}${who}${zero}</div>
+    <div id="media">Drag and drop photos or videos here.</div>${button('add', say.add)}<div>${button('now', 'Share now', 'aria-pressed="true"')}${button('plan', 'Schedule', 'aria-pressed="false"')}</div></div>
+    <div id="foot">${button('cancel', say.cancel)}${button('share', say.share, 'aria-disabled="true"')}</div>`;
+  for (const wrong of ['#sidebar', '#plan', '#cancel']) $(wrong).onclick = () => { throw Error('wrong button'); };
+  $('#add').onclick = () => {
+    const field = document.createElement('input');
+    field.type = 'file'; field.multiple = true; field.accept = '.jpg,.png,.jpeg,.bmp,.tif,.tiff,video/*';
+    field.onchange = () => choose(field.files[0]);
+    field.click();
+  };
+  $('#share').onclick = () => off('#share') || share();
+  if (is('notice')) { document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="notice">${button('fine', 'Close ' + zero)}Now you can upload several reels at once!</div>`); $('#fine').onclick = () => $('#notice').remove(); }
+}
+
+async function choose(chosen) {
+  file = chosen;
+  if (is('wrong-file')) { $('#media').textContent = `${file.name}: Incorrect file format. Please select a file with one of the following types: jpg, png`; return; }
+  $('#media').innerHTML = button('remove', say.remove + zero);
+  await wait(is('slow') ? 2500 : 600);
+  if (is('breaks')) { $('#media').insertAdjacentHTML('beforeend', '<div>This video could not be processed. Try again.</div>'); return; }
+  $('#media').innerHTML = `1080 × 1920 ${button('edit', say.edit)}${button('remove', say.remove + zero)}`;
+  $('#remove').onclick = () => { throw Error('takes the file out'); };
+  $('#edit').onclick = edit;
+  $('#share').removeAttribute('aria-disabled');
+}
+
+function edit() {
+  const photo = !file.type.startsWith('video');
+  document.body.insertAdjacentHTML('beforeend', `<div role="dialog" id="editor"><div role="heading">${photo ? say.photo : say.video}</div>${button('close', 'Close ' + zero)}
+    <div>${button('crop', 'Crop')}${photo ? button('words', 'Text') + button('mention', 'Mention') + button('more', say.more) : ''}</div><div id="tool"></div><div id="canvas"><div></div></div>
+    <div style="position:absolute;bottom:0">${button('drop', say.cancel)}${button('apply', say.apply, 'aria-disabled="true"')}</div></div>`);
+  $('#more').onclick = () => { $('#tool').innerHTML = '<div id="chip"><div>Link</div></div>'; $('#chip').onclick = sticker; };
+  $('#apply').onclick = () => { if (off('#apply') || is('editor-stays')) return; $('#editor').remove(); state.edited = true; };
+}
+
+function sticker() {
+  if ($('#sticker')) throw Error('only one link sticker per story');
+  $('#canvas').firstChild.innerHTML = `<div id="sticker" data-interactable="|click||mousedown|"><span>Link</span></div>`;
+  const shape = $('#sticker');
+  $('#canvas').firstChild.style.cssText = 'left:107px;top:275px';
+  document.body.insertAdjacentHTML('beforeend', `<div id="popover"><div><div role="heading">Add link sticker</div><label>Link<input type="text" id="url"></label>
+    <label>${say.text}<span>∙</span>Optional<input type="text" id="words-of-it" maxlength="25"></label></div><div>${button('set', say.apply, 'aria-disabled="true"')}</div></div>`);
+  $('#url').oninput = () => $('#set').setAttribute('aria-disabled', String(!/^https?:\/\/\S+\.\S+/.test($('#url').value) || is('refuses-link')));
+  $('#set').onclick = () => {
+    if (off('#set')) return;
+    [state.link, state.text] = [$('#url').value, $('#words-of-it').value];
+    shape.firstChild.textContent = state.text || new URL(state.link).host.toUpperCase();
+    $('#popover').remove();
+    $('#apply').removeAttribute('aria-disabled');
+  };
+  if (is('fixed-sticker')) return;
+  let from = null;
+  shape.onmousedown = e => { from = e.clientY; };
+  document.onmousemove = e => { if (from !== null) { $('#canvas').firstChild.style.top = `${275 + e.clientY - from}px`; state.low = +((275 + 20 + e.clientY - from) / 588).toFixed(2); } };
+  document.onmouseup = () => { from = null; };
+}
+
+async function share() {
+  state.clicks++;
+  $('#share').setAttribute('aria-disabled', 'true');
+  document.body.insertAdjacentHTML('beforeend', '<div role="status">Your story is being shared</div>');
+  if (is('silent')) return;
+  const variables = JSON.stringify({ ...state, name: file.name, type: file.type });
+  const reply = await fetch('/api/graphql/', { method: 'POST', body: new URLSearchParams({ fb_api_req_friendly_name: 'BusinessComposerStoryCreationMutation', variables }) }).then(r => r.json()).catch(() => null);
+  if (reply?.data?.xfamily_content_create?.errors === null) { history.pushState({}, '', '/latest/posts/active_stories'); $('#page').innerHTML = 'Stories'; }
+  else document.body.insertAdjacentHTML('beforeend', '<div role="dialog" id="notice">Your story could not be shared</div>');
+}
+</script>

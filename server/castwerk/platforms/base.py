@@ -38,6 +38,12 @@ class NeedsLogin(DriverError):
     retry = False
 
 
+class NeedsOtherLogin(DriverError):
+    """Some post types need a second sign-in, see ``Platform.sign_ins``. The account itself still works for all others."""
+
+    retry = False
+
+
 class NeedsHuman(DriverError):
     """A captcha, a security question or a consent screen is in the way."""
 
@@ -122,6 +128,13 @@ def cover_second(options: dict) -> float | None:
     return float(text) if text else None
 
 
+# The platform needs a type called “story” for this. The scheduler makes the story, as a post of its own.
+STORY = Option(
+    "story", "Also as a story", kind="switch", default=False,
+    help="Once the post is online, its first file goes out as a story too. Without a link of its own, a picture links to the post.",
+)
+
+
 def files_in(options: dict) -> list[int]:
     """Every file of the media library that the options of one account use."""
     return [*(options.get("media") or []), *filter(None, [options.get("cover")])]
@@ -158,6 +171,16 @@ class PostType:
 
 
 @dataclass(frozen=True)
+class SecondSignIn:
+    """A second page of the same company with a sign-in of its own, in the browser of the same account."""
+
+    key: str
+    label: str  # of the button that opens it
+    url: str
+    cookies: tuple[tuple[str, str], ...]  # like Platform.login_cookies
+
+
+@dataclass(frozen=True)
 class Platform:
     key: str
     name: str
@@ -168,6 +191,7 @@ class Platform:
     risk_note: str
     login_url: str = ""
     login_cookies: tuple[tuple[str, str], ...] = ()  # (domain suffix, cookie name): any hit means signed in
+    sign_ins: tuple[SecondSignIn, ...] = ()
     credentials: tuple[Option, ...] = ()
     account_options: tuple[Option, ...] = ()
     setup_help: str = ""
@@ -200,7 +224,7 @@ class Platform:
             "credentials": [o.public() for o in self.credentials],
             "account_options": [o.public() for o in self.account_options],
             "setup_help": self.setup_help, "daily_limit": self.daily_limit, "min_gap_minutes": self.min_gap_minutes,
-            "default_mode": self.default_mode,
+            "default_mode": self.default_mode, "sign_ins": [{"key": more.key, "label": more.label} for more in self.sign_ins],
         }
 
 

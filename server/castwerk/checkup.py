@@ -44,7 +44,6 @@ TOGETHER = {"subreddit": ("flair",)}  # a flair belongs to its community, so bot
 NO_SECRET = ("server", "chat", "handle")  # without these names a message says little
 
 PASSED = "Everything worked up to the last step. Nothing was published."
-SIGN_IN_ONLY = "The sign-in works. More cannot be checked here, because this goes through the interface of the phone app."
 NOT_STOPPED = "The driver did not stop before the last step."
 SIGNED_OUT = "This account is not connected. Sign in or renew its key, then check again."
 WINDOW = "The browser window of this account is open. Close it, then check again."
@@ -108,7 +107,7 @@ class Checkup:
                 checks.append({
                     "account_id": account["id"], "post_type": kind.key, "status": row.get("status", ""), "message": tr(row.get("message", "")),
                     "hint": tr(row.get("hint", "")), "shot": row.get("shot", ""), "checked_at": row.get("checked_at"), "alone": tr(alone(platform, kind, owner)),
-                    "may_start": owner or _method(account, kind.key) != "phone", "sign_in_only": _through_the_app(platform, kind),
+                    "may_start": owner or _method(account, kind.key) != "phone",
                 })
         now, waiting = self._of(projects)
         waits = ""
@@ -372,8 +371,7 @@ class Checkup:
             return None
         except StopBeforeSending as stop:
             self.publisher._works(account["id"])
-            message = SIGN_IN_ONLY if _through_the_app(driver.platform, kind) else PASSED
-            result = {"status": "passed", "message": message, "hint": " ".join(warnings), "shot": getattr(stop, "shot", "")}
+            result = {"status": "passed", "message": PASSED, "hint": " ".join(warnings), "shot": getattr(stop, "shot", "")}
         except BrowserBusy:  # somebody opened the window a moment ago
             return {"status": "skipped", "message": WINDOW}
         except Exception as error:
@@ -553,10 +551,6 @@ class Checkup:
 def _method(account: dict, post_type: str) -> str:
     platform = DRIVERS[account["platform"]].platform
     return platform.type(post_type).method or platform.method
-
-
-def _through_the_app(platform: Platform, kind: PostType) -> bool:
-    return platform.method == "browser" and kind.method == "token"
 
 
 def alone(platform: Platform, kind: PostType, owner: bool = True) -> str:

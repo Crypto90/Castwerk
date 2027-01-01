@@ -1,15 +1,12 @@
-import inspect
 import json
-import stat
-import sys
-import types
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from meta_site import Site, check
+from meta_site import Library, Site, check
 
-from castwerk.platforms import _meta, instagram
-from castwerk.platforms.base import DriverError, File, NeedsHuman, NeedsLogin, PageChanged, Rejected, StopBeforeSending
+from castwerk.platforms import _business, _meta, instagram
+from castwerk.platforms.base import DriverError, File, NeedsHuman, NeedsLogin, NeedsOtherLogin, PageChanged, Rejected, StopBeforeSending
 from castwerk.platforms.instagram import publish
 
 CREATE = "/api/v1/media/configure"
@@ -176,8 +173,7 @@ def test_check_in_the_editor():
     assert errors(text="#a " * 5) == []
     assert "5 hashtags" in errors(text="#a " * 6)[0]
     assert "first comment" in errors(options={"comment": "#a " * 31})[0]
-    assert check("instagram", "story", text="#a " * 31, media=[1])["errors"] == []
-    for kind, noted in (("post", False), ("reel", True), ("story", True)):
+    for kind, noted in (("post", False), ("reel", True)):
         notes = check("instagram", kind, {"alt": {"1": "Ein Bild"}}, media=[1])["notes"]
         assert any("descriptions" in note for note in notes) == noted
 
@@ -228,332 +224,6 @@ async def test_signed_out_and_challenge(make_job, samples):
         pages = {"https://www.instagram.com/?hl=en": f"302:https://www.instagram.com/{address}", f"https://www.instagram.com/{address}": "instagram.html"}
         with pytest.raises(error):
             await publish(make_job("instagram", "post", "Hallo", files, browsers=Site(pages)))
-
-
-# ---------------------------------------------------------------- stories
-
-
-def real_client():
-    """The real library, when it is installed. The stub has to keep its promises."""
-    return pytest.importorskip("instagrapi").Client
-
-
-class Stub:
-    """Same methods and parameters as instagrapi 3.2.26, checked by test_stub_is_like_the_library."""
-
-    calls: list = []
-    fail: dict = {}
-    stickers: list = []
-    no_link = False
-    online: list = []  # what story_info finds: errors, or the polls as (id, answers). After that: what was sent
-
-    def __init__(self, **settings):
-        self.calls.append(("Client", settings))
-        self.sessionid = None
-        self.user_id = 7
-
-    def _do(self, name, *values):
-        self.calls.append((name, *values))
-        if name in self.fail:
-            raise self.fail[name]
-
-    def load_settings(self, path, override_app_version=False):
-        self._do("load_settings", path.read_text())
-        self.sessionid = path.read_text()
-
-    def dump_settings(self, path):
-        self._do("dump_settings")
-        path.write_text(self.sessionid)
-
-    def login_by_sessionid(self, sessionid):
-        self._do("login_by_sessionid", sessionid)
-        self.sessionid = sessionid
-
-    def photo_upload_to_story(
-        self, path, caption="", upload_id="", mentions=(), locations=(), links=(), hashtags=(), stickers=(), medias=(), polls=(), **_more,
-    ):
-        self._do("photo", path.name, [str(link.webUri) for link in links])
-        return self._story(links, polls)
-
-    def video_upload_to_story(
-        self, path, caption="", thumbnail=None, mentions=(), locations=(), links=(), hashtags=(), stickers=(), medias=(), polls=(), **_more,
-    ):
-        self._do("video", path.name, thumbnail.stat().st_size > 1000, [str(link.webUri) for link in links])
-        return self._story(links, polls)
-
-    def _story(self, links, polls):
-        type(self).stickers = [*links, *polls]
-        return types.SimpleNamespace(pk="55", id="55_7", user=types.SimpleNamespace(username="ich"), polls=polls)  # a copy of the request, like the library
-
-    def story_info(self, story_pk, use_cache=True):
-        self.calls.append(("story_info", story_pk, use_cache))
-        found = self.online.pop(0) if self.online else [("901", poll.options) for poll in self.stickers if isinstance(poll, Poll)]
-        if isinstance(found, Exception):
-            raise found
-        links = [] if self.no_link else [link for link in self.stickers if not isinstance(link, Poll)]
-        return types.SimpleNamespace(polls=[types.SimpleNamespace(id=number, options=options) for number, options in found], links=links)
-
-    def user_highlights(self, user_id, amount=0):
-        self._do("user_highlights", user_id)
-        return [types.SimpleNamespace(pk="9", title="Streamplan")]
-
-    def highlight_create(self, title, story_ids, cover_story_id="", crop_rect=()):
-        self._do("highlight_create", title, story_ids)
-
-    def highlight_add_stories(self, highlight_pk, added_media_ids):
-        self._do("highlight_add_stories", highlight_pk, added_media_ids)
-
-
-class Link:
-    def __init__(self, webUri, y=0.5168225, height=0.25875):
-        if " " in webUri:
-            raise ValueError("not an address")
-        self.webUri, self.y, self.height = webUri, y, height
-
-
-class Poll:
-    def __init__(self, *, x, y, width, height, question, options):
-        self.x, self.y, self.width, self.height, self.question, self.options = x, y, width, height, question, options
-
-
-@pytest.fixture
-def library(monkeypatch):
-    module, kinds = types.ModuleType("instagrapi"), types.ModuleType("instagrapi.types")
-    module.Client, kinds.StoryLink, kinds.StoryPoll, module.types = Stub, Link, Poll, kinds
-    monkeypatch.setitem(sys.modules, "instagrapi", module)
-    monkeypatch.setitem(sys.modules, "instagrapi.types", kinds)
-    monkeypatch.setattr(Stub, "calls", [])
-    monkeypatch.setattr(Stub, "fail", {})
-    monkeypatch.setattr(Stub, "stickers", [])
-    monkeypatch.setattr(Stub, "online", [])
-    monkeypatch.setattr(instagram, "PAUSE", 0)
-    return Stub
-
-
-@pytest.fixture
-def phone_job(make_job, tmp_path):
-    (tmp_path / "1").mkdir()
-
-    def build(files, session="7%3Asecret", **more):
-        browsers = Site({}, cookies=[("sessionid", session)] if session else [], domain=".instagram.com", profiles=tmp_path)
-        return make_job("instagram", "story", "", files, browsers=browsers, **more)
-
-    return build
-
-
-def names(library):
-    return [call[0] for call in library.calls]
-
-
-def error_class(*names_from_the_top):
-    kind = Exception
-    for name in names_from_the_top:
-        kind = type(name, (kind,), {})
-    return kind("details")
-
-
-POLL = {"question": "Was  spielen wir? ", "answers": ["Tetris", " Pong"]}
-
-
-def ends(sticker):
-    return sticker.y - sticker.height / 2, sticker.y + sticker.height / 2
-
-
-@pytest.mark.parametrize("name", ["tall.jpg", "tall.mp4"])
-async def test_story_with_a_poll_and_a_link(library, phone_job, samples, name):
-    job = phone_job([samples / name], link="https://twitch.tv/ich", options={**POLL, "highlight": "Neu"})
-    result = await publish(job)
-    assert result.url.endswith("/stories/ich/55/") and not result.warnings and job.state["committed"] == 1
-    link, poll = library.stickers
-    assert (poll.question, poll.options) == ("Was spielen wir?", ["Tetris", "Pong"])
-    # They do not touch, and both stay clear of the bars of the app at the top and at the bottom.
-    assert 0.12 < ends(link)[0] and ends(link)[1] + 0.05 < ends(poll)[0] and ends(poll)[1] < 0.82
-    assert library.calls[-3:] == [("story_info", "55_7", False), ("user_highlights", 7), ("highlight_create", "Neu", ["55_7"])]
-
-
-async def test_story_that_shows_up_late(library, phone_job, samples):
-    late, broken = error_class("ClientError", "ClientNotFoundError", "StoryNotFound"), error_class("ClientError", "ClientConnectionError")
-    library.online = [late, broken, [("901", ["A", "B", "C", "D"])]]
-    result = await publish(phone_job([samples / "tall.jpg"], options={"question": "Na?", "answers": "A\nB\nC\nD"}))
-    assert not result.warnings and names(library).count("story_info") == 3
-
-
-@pytest.mark.parametrize(
-    ("online", "looks", "words"),
-    [
-        ([[]] * 9, 4, "poll could not be found"), ([[(None, ["Tetris", "Pong"])]] * 9, 4, "poll could not be found"),
-        ([[("901", ["Tetris"])]] * 9, 4, "poll could not be found"),
-        ([error_class("ClientError", "PrivateError", "LoginRequired")] * 9, 1, "could not check its poll"),
-        ([error_class("ClientError", "ClientConnectionError")] * 9, 4, "could not check its poll"),
-    ],
-)
-async def test_story_without_its_poll_is_a_warning(library, phone_job, samples, online, looks, words):
-    """It is online for certain, so it must neither fail nor go out again."""
-    library.online = list(online)
-    job = phone_job([samples / "tall.jpg"], options=POLL)
-    result = await publish(job)
-    assert result.url and words in result.warnings[0] and len(result.warnings) == 1
-    assert names(library).count("photo") == 1 and names(library).count("story_info") == looks and job.state["committed"] == 1
-
-
-@pytest.mark.parametrize(
-    ("options", "message"),
-    [
-        ({"question": "Na?"}, "a question, but no answers"), ({"question": "Na?", "answers": [" "]}, "a question, but no answers"),
-        ({"answers": ["Ja", "Nein"]}, "answers, but no question"), ({"question": " ", "answers": ["Ja", "Nein"]}, "answers, but no question"),
-        ({"question": "Na?", "answers": ["Ja"]}, "at least 2"), ({"question": "Na?", "answers": list("abcde")}, "at most 4"),
-        ({"question": "Na?", "answers": ["Ja", "JA"]}, "the same"), ({"question": "Na?", "answers": ["Ja", "🎮" * 13]}, "2 characters too long"),
-        ({"question": "x" * 81, "answers": ["Ja", "Nein"]}, "too long"),
-        ({}, ""), ({"question": "", "answers": []}, ""), ({"question": "x" * 80, "answers": ["🎮" * 12, "Nein"]}, ""),
-    ],
-)
-async def test_editor_and_driver_refuse_the_same_poll_stickers(library, phone_job, samples, options, message):
-    errors = check("instagram", "story", options, media=[1])["errors"]
-    assert bool(errors) == bool(message) and message in " ".join(errors)
-    job = phone_job([samples / "tall.jpg"], options=options)
-    if not message:
-        assert (await publish(job)).url and len(library.stickers) == bool(options.get("answers"))
-        return
-    with pytest.raises(Rejected):
-        await publish(job)
-    assert not library.calls and job.state["committed"] == 0
-
-
-async def test_story_that_lost_its_link(library, phone_job, samples, monkeypatch):
-    monkeypatch.setattr(library, "no_link", True)
-    result = await publish(phone_job([samples / "tall.jpg"], link="https://twitch.tv/ich", options=POLL))
-    assert result.url and "link could not be found" in result.warnings[0] and len(result.warnings) == 1
-
-
-def test_the_note_tells_what_is_untested():
-    note = instagram.PLATFORM.type("story").note
-    assert "three or four answers" in note and "not tested" in " ".join(note.split())
-
-
-async def test_story_with_link_and_highlight(library, phone_job, samples, tmp_path):
-    job = phone_job([samples / "tall.jpg"], link="twitch.tv/ich", options={"highlight": "streamplan "})
-    result = await publish(job)
-    assert result.url == "https://www.instagram.com/stories/ich/55/" and not result.warnings
-    assert job.state["committed"] == 1
-    assert library.calls[0] == ("Client", {"with_challenge_flow": False, "session_retry_total": 0, "delay_range": [1, 3]})
-    assert ("login_by_sessionid", "7%3Asecret") in library.calls
-    assert ("photo", "tall.jpg", ["https://twitch.tv/ich"]) in library.calls
-    assert library.calls[-1] == ("highlight_add_stories", "9", ["55_7"])
-    assert [link.y for link in library.stickers] == [0.5168225] and "story_info" not in names(library)  # nothing changes without a poll
-    memory = tmp_path / "1" / "instagrapi.json"
-    assert stat.S_IMODE(memory.stat().st_mode) == 0o600
-
-    # The next story continues as the same device and does not sign in again.
-    library.calls.clear()
-    await publish(phone_job([samples / "tall.mp4"], options={"highlight": "Neu"}))
-    assert "login_by_sessionid" not in names(library) and names(library)[1] == "load_settings"
-    assert ("video", "tall.mp4", True, []) in library.calls
-    assert library.calls[-1] == ("highlight_create", "Neu", ["55_7"])
-
-
-async def test_broken_highlight_does_not_fail_the_story(library, phone_job, samples):
-    library.fail = {"user_highlights": RuntimeError("no archive")}
-    result = await publish(phone_job([samples / "tall.jpg"], options={"highlight": "Neu"}))
-    assert result.url and "no archive" in result.warnings[0]
-
-
-@pytest.mark.parametrize(
-    ("chain", "expected", "committed"),
-    [
-        (("ClientError", "PrivateError", "ChallengeError", "ChallengeRequired"), NeedsHuman, 0),
-        (("ClientError", "PrivateError", "LoginRequired"), NeedsLogin, 0),
-        (("ClientError", "PrivateError", "FeedbackRequired"), Rejected, 1),
-        (("ClientError", "PrivateError", "PleaseWaitFewMinutes"), Rejected, 1),
-        (("ClientError", "PrivateError", "PhotoNotUpload"), instagram.DriverError, 0),
-    ],
-)
-async def test_story_refused(library, phone_job, samples, chain, expected, committed):
-    library.fail = {"photo": error_class(*chain)}
-    job = phone_job([samples / "tall.jpg"])
-    with pytest.raises(expected) as caught:
-        await publish(job)
-    assert type(caught.value) is expected and job.state["committed"] == committed
-    assert names(library).count("photo") == 1
-
-
-@pytest.mark.parametrize("chain", [("ClientError", "ClientConnectionError"), ("PhotoNotUpload", "PhotoConfigureError", "PhotoConfigureStoryError")])
-async def test_story_stays_uncertain(library, phone_job, samples, chain):
-    library.fail = {"photo": error_class(*chain)}
-    job = phone_job([samples / "tall.jpg"])
-    with pytest.raises(Exception) as caught:
-        await publish(job)
-    assert not isinstance(caught.value, instagram.DriverError) and job.state["committed"] == 1
-
-
-async def test_story_problems_before_sending(library, phone_job, samples):
-    for job, expected in (
-        (phone_job([samples / "tall.jpg"], session=""), NeedsLogin),
-        (phone_job([samples / "tall.jpg"], link="not an address"), Rejected),
-        (phone_job([samples / "tall.jpg"], mode="assist"), Rejected),
-        (phone_job([samples / "tall.jpg"], mode="rehearse"), StopBeforeSending),
-        (phone_job([samples / "tall.jpg"], mode="rehearse", options=POLL), StopBeforeSending),
-        (phone_job([samples / "tall.jpg"], mode="assist", options=POLL), Rejected),
-    ):
-        with pytest.raises(expected):
-            await publish(job)
-        assert "photo" not in names(library) and job.state["committed"] == 0
-
-
-def test_editor_refuses_a_story_that_is_handed_over():
-    assert check("instagram", "story", media=[1])["errors"] == []
-    assert "choose automatic" in check("instagram", "story", {"mode": "assist"}, media=[1])["errors"][0]
-    assert check("instagram", "post", {"mode": "assist"}, media=[1])["errors"] == []
-
-
-async def test_story_without_the_library(phone_job, samples, monkeypatch):
-    monkeypatch.setitem(sys.modules, "instagrapi", None)
-    with pytest.raises(Rejected, match="not installed"):
-        await publish(phone_job([samples / "tall.jpg"]))
-
-
-def test_stub_is_like_the_library():
-    client = real_client()
-    for name, method in inspect.getmembers(Stub, inspect.isfunction):
-        if name.startswith("_"):
-            continue
-        real = inspect.signature(getattr(client, name)).parameters
-        fake = [key for key, value in inspect.signature(method).parameters.items() if value.kind is value.POSITIONAL_OR_KEYWORD]
-        assert list(real)[: len(fake)] == fake, name
-
-
-def test_error_names_exist_in_the_library():
-    real_client()
-    from instagrapi import exceptions
-
-    for name in {"StoryNotFound"} | instagram.SIGNED_OUT | instagram.CHECK | instagram.BLOCKED | instagram.NOT_UPLOADED | instagram.MAYBE_ONLINE:
-        assert hasattr(exceptions, name), name
-    assert issubclass(exceptions.PhotoConfigureStoryError, exceptions.PhotoNotUpload)
-
-
-def test_the_library_sends_the_poll(monkeypatch):
-    """What instagrapi makes of the stickers, without a connection."""
-    client = real_client()()
-    sent = []
-    monkeypatch.setattr(client, "private_request", lambda path, data=None, **_more: sent.append((path, data)) or {})
-    links = instagram._links("https://twitch.tv/ich", instagram.LINK_ABOVE_POLL)
-    client.photo_configure_to_story("1", 1080, 1920, "", [], [], links, polls=instagram._polls(POLL))
-    path, data = sent[-1]
-    link, poll = json.loads(data["tap_models"])
-    assert path == "media/configure_to_story/" and data["story_sticker_ids"].split(",") == ["link_sticker_default", "polling_sticker_v2"]
-    assert (poll["type"], poll["question"], [tally["text"] for tally in poll["tallies"]]) == ("poll", "Was spielen wir?", ["Tetris", "Pong"])
-    assert link["y"] + link["height"] / 2 < poll["y"] - poll["height"] / 2
-
-
-def test_real_client_accepts_the_settings(tmp_path):
-    real_client()
-    memory = tmp_path / "instagrapi.json"
-    session = "7%3A" + "a" * 40
-    client = instagram._library().Client(with_challenge_flow=False, session_retry_total=0, delay_range=[1, 3])
-    client.authorization_data = {"ds_user_id": "7", "sessionid": session}
-    instagram._remember(client, memory)
-    again = instagram._connect(session, memory)  # the same session needs no request
-    assert again.user_id == 7 and again.android_device_id == client.android_device_id and not again.with_challenge_flow
-    assert str(instagram._links("twitch.tv/ich", {})[0].webUri) == "https://twitch.tv/ich"
 
 
 BUSY = (202, {"status": "fail", "message": "Transcode not finished yet."})
@@ -618,3 +288,158 @@ async def test_a_cover_that_is_not_taken_does_not_stop_the_reel(make_job, sample
     result = await publish(make_job("instagram", "reel", "Hallo", [samples / "tall.mp4"], cover=broken, browsers=browsers))
     (sent,) = browsers.sent(CREATE)
     assert "cover" not in sent and [warning.startswith("The cover") for warning in result.warnings] == [True]
+
+
+# ---------------------------------------------------------------- stories
+
+GRAPHQL = "/api/graphql"
+COMPOSER = "https://business.facebook.com/latest/story_composer/"
+SHARED = (200, {"data": {"xfamily_content_create": {"items": [{"media_creation_time": 1, "media_id": "9", "media_fbid": "8"}], "errors": None}}})
+
+
+def suite(*replies, scene="", page="business_story.html", front=""):
+    """instagram.com and the Business Suite. ``front`` is the scene of the first one."""
+    browsers = Site({"https://www.instagram.com/": "instagram.html", COMPOSER: page}, {GRAPHQL: replies or (SHARED,)}, front, ".instagram.com")
+    browsers.cookies += [{"name": "scene", "value": scene, "domain": ".facebook.com", "path": "/"}] if scene else []
+    return browsers
+
+
+def refused(items=(), **error):
+    return 200, {"data": {"xfamily_content_create": {"items": list(items), "errors": {"instagram_post": None, "instagram_story": error}}}}
+
+
+def story_of(browsers) -> dict:
+    (path, data), = [entry for entry in browsers.posted if entry[0].startswith(GRAPHQL)]
+    return json.loads(parse_qs(data)["variables"][0])
+
+
+@pytest.mark.parametrize("scene", ["", "german", "notice", "slow"])
+@pytest.mark.parametrize("name", ["tall.jpg", "tall.mp4"])
+async def test_story(make_job, samples, scene, name):
+    browsers = suite(scene=scene)
+    job = make_job("instagram", "story", "only for the other accounts", [samples / name], browsers=browsers)
+    result = await publish(job)
+    sent = story_of(browsers)
+    assert (sent["name"], sent["clicks"], sent["link"], sent["edited"]) == (name, 1, "", False)
+    assert result.url == "https://www.instagram.com/stories/castwerk/" and not result.warnings
+    assert job.state["committed"] == 1
+
+
+@pytest.mark.parametrize("scene", ["", "german"])
+@pytest.mark.parametrize(("options", "link", "wanted"), [
+    ({"link": "https://example.com/a?b=c", "link_text": "To the shop"}, "https://example.com/other", ("https://example.com/a?b=c", "To the shop")),
+    ({}, "https://example.com/post", ("https://example.com/post", "")),
+])
+async def test_link_sticker(make_job, samples, scene, options, link, wanted):
+    browsers = suite(scene=scene)
+    result = await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, options=options, link=link))
+    sent = story_of(browsers)
+    assert (sent["link"], sent["text"]) == wanted and sent["edited"] and 0.7 < sent["low"] < 0.8  # below the middle
+    assert not result.warnings
+
+
+async def test_a_sticker_that_cannot_be_moved_stays_in_the_middle(make_job, samples):
+    browsers = suite(scene="fixed-sticker")
+    await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, link="https://example.com"))
+    assert story_of(browsers)["link"] == "https://example.com" and story_of(browsers)["low"] == 0
+
+
+async def test_what_a_video_cannot_have(make_job, samples):
+    """Meta has no stickers for videos. Only who has asked for one at this account is told about it."""
+    browsers = suite()
+    result = await publish(make_job("instagram", "story", "", [samples / "tall.mp4"], browsers=browsers, options={"link": "https://example.com", "ai_label": True}))
+    assert [word in warning for word, warning in zip(("link", "AI label"), result.warnings, strict=True)] == [True, True]
+    job = make_job("instagram", "story", "", [samples / "tall.mp4"], browsers=suite(), link="https://example.com")
+    assert not (await publish(job)).warnings and any("left out" in line for line in job.lines)
+
+
+@pytest.mark.parametrize(("scene", "error", "says"), [
+    ("other-account", NeedsOtherLogin, "as “somebody.else” and not as “castwerk”"),
+    ("with-page", NeedsOtherLogin, "as “castwerk”"),
+    ("nobody", NeedsOtherLogin, "which Instagram account"),
+    ("login-here", NeedsOtherLogin, "sign-in of their own"),
+    ("wrong-file", Rejected, "Incorrect file format"),
+    ("breaks", DriverError, "could not be processed"),
+    ("refuses-link", PageChanged, "stayed disabled"),
+    ("editor-stays", PageChanged, "link sticker"),
+])
+async def test_a_story_that_stays_here(make_job, samples, monkeypatch, scene, error, says):
+    monkeypatch.setattr(_business, "GONE", 2)
+    browsers = suite(scene=scene)
+    job = make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers, link="https://example.com")
+    with pytest.raises(error, match=says):
+        await publish(job)
+    assert not browsers.posted and not job.state["committed"]
+
+
+async def test_the_second_sign_in_is_missing(make_job, samples):
+    """It belongs to stories alone. The account itself still works, so this is no NeedsLogin."""
+    browsers = suite(page="302:https://business.facebook.com/business/loginpage/?next=x")
+    browsers.pages["https://business.facebook.com/business/"] = "kofi.html"
+    with pytest.raises(NeedsOtherLogin, match="sign-in of their own") as failed:
+        await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers))
+    assert not isinstance(failed.value, NeedsLogin) and not failed.value.retry and "Sign in for stories" in failed.value.hint
+
+
+async def test_no_story_without_knowing_the_account(make_job, samples):
+    browsers = suite(front="no-profile")
+    with pytest.raises(PageChanged, match="which Instagram account"):
+        await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers))
+    browsers = suite(front="signed-out")
+    with pytest.raises(NeedsLogin):
+        await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers))
+
+
+@pytest.mark.parametrize(("reply", "error", "says"), [
+    (refused(summary="You can't post right now", description="You are temporarily blocked"), Rejected, "temporarily blocked"),
+    (refused(summary="Something went wrong", description=None), RuntimeError, "went wrong"),
+    ((200, {"errors": [{"message": "A server error occured"}], "data": {"xfamily_content_create": None}}), RuntimeError, "server error"),
+    (refused([{"media_id": "9"}], summary="Late"), RuntimeError, "a new story and an error: Late"),
+    ((200, {"error": 1357001}), Rejected, "sign-in of their own"),
+    ((500, "oops"), RuntimeError, "error 500"),
+    ((0, ""), RuntimeError, "broke off"),
+])
+async def test_answers_to_a_story(make_job, samples, monkeypatch, reply, error, says):
+    monkeypatch.setattr(_meta, "QUIET", 1)
+    browsers = suite(reply)
+    job = make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=browsers)
+    with pytest.raises(error, match=says):
+        await publish(job)
+    assert len(browsers.posted) == 1 and job.state["committed"]
+
+
+async def test_the_message_of_the_page_proves_no_story(make_job, samples, monkeypatch):
+    """“Your story is being shared” stands there before anything was sent."""
+    monkeypatch.setattr(_business, "WAIT", 2)
+    monkeypatch.setattr(_meta, "GRACE", 0.5)
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], browsers=suite(scene="silent")))
+
+
+@pytest.mark.parametrize("mode", ["rehearse", "assist"])
+async def test_a_rehearsed_story_stops_before_the_button(make_job, samples, mode):
+    browsers = suite()
+    with pytest.raises(StopBeforeSending):
+        await publish(make_job("instagram", "story", "", [samples / "tall.jpg"], mode=mode, browsers=browsers, link="https://example.com"))
+    assert not browsers.posted and [url.startswith(COMPOSER) for url in browsers.left_open] == ([True] if mode == "assist" else [])
+
+
+def test_what_the_editor_says_about_a_story():
+    assert check("instagram", "story", media=[1])["errors"] == []
+    assert check("instagram", "story", {"link": "example.com"}, media=[1])["errors"] == ["the link has to start with https://"]
+    assert check("instagram", "story", {"link_text": "x" * 26}, media=[1])["errors"] == ["Text on the link sticker is too long (limit 25)"]
+    assert check("instagram", "reel", {"story": True}, media=[2])["errors"] == []
+    assert check("instagram", "post", {"story": "yes"}, media=[1])["errors"] == ["Also as a story has to be true or false"]
+
+
+def test_a_reel_that_is_too_long_for_a_story(monkeypatch):
+    clip = {**Library.one("", 2), "duration": 90}
+    monkeypatch.setattr(Library, "one", staticmethod(lambda _query, _number: clip))
+    assert check("instagram", "reel", media=[2])["errors"] == []
+    assert check("instagram", "reel", {"story": True}, media=[2])["errors"] == ["as a story: a: longer than 60 seconds"]
+
+
+def test_nothing_pretends_to_be_a_phone():
+    """Meta locked real accounts because of that library. It must not come back, not even as a part of something else."""
+    for name in ("pyproject.toml", "requirements.txt"):
+        assert "instagrapi" not in (Path(instagram.__file__).parents[2] / name).read_text()

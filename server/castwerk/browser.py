@@ -66,6 +66,7 @@ class Session:
     port: int  # 0 = no debugging port, a human is using it
     processes: list[asyncio.subprocess.Process]
     touched: float = field(default_factory=time.monotonic)
+    url: str = ""  # what was opened for the human
     expected: float = 0  # until then somebody who has just opened the window will appear in front of it
 
     @property
@@ -240,9 +241,10 @@ class Browsers:
             return session
 
     async def open_for_human(self, account_id: int, url: str) -> Session:
-        """Show the browser of an account to the user."""
+        """Show the browser of an account to the user. A window that shows a post to finish stays as it is, and so does one that
+        somebody looks at. Any other page gives way to this one."""
         session = self.sessions.get(account_id)
-        if session and session.alive:
+        if session and session.alive and (session.port or session.url == url or self.in_use(account_id)):
             session.touched = time.monotonic()
             session.expected = session.touched + ARRIVAL
             return session
@@ -251,6 +253,7 @@ class Browsers:
         async with self.lock(account_id):
             await self.stop(account_id)
             session = await self._start(account_id, [url], debug=False)
+            session.url = url
             session.expected = time.monotonic() + ARRIVAL
             return session
 
@@ -258,6 +261,11 @@ class Browsers:
         """True while a human has the window of this account open in front of them, or has opened it a moment ago."""
         session = self.sessions.get(account_id)
         return bool(session and session.alive and (self.viewers.get(account_id) or time.monotonic() < session.expected))
+
+    def occupied(self, account_id: int, url: str) -> bool:
+        """Whether the window of this account shows something that must not give way to this page."""
+        session = self.sessions.get(account_id)
+        return bool(session and session.alive and session.url != url and (session.port or self.in_use(account_id)))
 
     def arrived(self, account_id: int) -> None:
         """From now on it counts whether somebody is there."""

@@ -30,7 +30,7 @@ in one container, posts to 16 platforms by itself, and costs nothing: no subscri
 
 | Platform | What | How | By default |
 |---|---|---|---|
-| Instagram | photo or video, carousel, reel, story with link, poll and highlight | your browser session | automatic |
+| Instagram | photo or video, carousel, reel, story with a link; any post can become a story as well | website, stories through Meta's Business Suite | automatic |
 | TikTok | video, photo carousel; story through a phone | TikTok Studio | automatic, story: you tap |
 | YouTube | wide video, Short, community post, poll | YouTube Studio | automatic |
 | Facebook | post, reel, story, on your profile or Page | website | automatic |
@@ -220,7 +220,7 @@ It becomes the password of the first owner and stays theirs, also when somebody 
 FastAPI, SQLite, Playwright and ffmpeg in `server/`, React in `web/`. [docs/DRIVERS.md](docs/DRIVERS.md) explains how to add or repair a platform.
 
 ```bash
-cd server && python3 -m venv .venv && .venv/bin/pip install -e ".[dev,instagram]" && .venv/bin/playwright install chromium && .venv/bin/pytest -n auto
+cd server && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/playwright install chromium && .venv/bin/pytest -n auto
 ```
 
 ```bash

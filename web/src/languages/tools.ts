@@ -7,7 +7,6 @@ export const tools = {
   'Stopped': 'Abgebrochen',
   'The check that runs now is finished first': 'Der aktuelle Test läuft noch zu Ende',
   'Works': 'Funktioniert',
-  'The sign-in works': 'Anmeldung klappt',
   'Next time: {when}.': 'Nächstes Mal: {when}.',
   'Problem': 'Problem',
   'Not checked': 'Nicht getestet',

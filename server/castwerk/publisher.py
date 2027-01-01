@@ -569,7 +569,31 @@ class Publisher:
             for warning in result.warnings:
                 self.log(target_id, warning, "warning")
             self._finish(target_id, "done", url=result.url, hint=" ".join(result.warnings))
+            self.story_of(target_id)
             self._works(account["id"])
+
+    def story_of(self, target_id: int) -> None:
+        """“Also as a story”: a post that is online goes out once more, as a target of its own. Whatever happens to the story says
+        nothing about the post. A post that has a story already, for example because it was copied with it, gets no second one."""
+        target = self.db.one(
+            "SELECT t.*, a.platform, p.media, p.link FROM targets t JOIN accounts a ON a.id=t.account_id JOIN posts p ON p.id=t.post_id WHERE t.id=?", target_id,
+        )
+        driver, options = DRIVERS.get(target["platform"]), target["options"]
+        files = target["media"] if options.get("media") is None else options["media"]
+        if options.get("story") is not True or target["post_type"] == "story" or not files or not driver or not driver.platform.type("story"):
+            return
+        if self.db.one("SELECT id FROM targets WHERE post_id=? AND account_id=? AND post_type='story'", target["post_id"], target["account_id"]):
+            return
+        first = self.db.one("SELECT kind FROM media WHERE id=?", files[0])
+        link = target["url"] if first and first["kind"] == "image" and not target["link"] else ""  # only a picture can carry one
+        wanted = {"media": files[:1], "link": options.get("link") or link, "ai_label": options.get("ai_label")}
+        self.db.insert(
+            "targets", post_id=target["post_id"], account_id=target["account_id"], post_type="story", status="queued", due_at=clock.iso(clock.now()),
+            options={key: value for key, value in wanted.items() if value},
+        )
+        self.log(target_id, "Its story comes next, as soon as the limits of this account allow it")
+        self.bus.send("posts")
+        self.wake()
 
     def _displace(self, target_id: int, account_id: int, method: str) -> None:
         """What was filled in for another post gives way to this one. Whoever opens the window for that post would press the

@@ -24,7 +24,7 @@ from castwerk.db import Database
 from castwerk.events import Bus
 from castwerk.media import MediaRule, Pipeline, probe
 from castwerk.people import Access, Person, current
-from castwerk.platforms import DRIVERS, instagram
+from castwerk.platforms import DRIVERS
 from castwerk.platforms.base import Driver, DriverError, NeedsHuman, NeedsLogin, Option, PageChanged, Platform, PostType, Result, answers_of
 from castwerk.publisher import Publisher
 from castwerk.vault import Vault
@@ -552,14 +552,6 @@ def test_which_types_are_left_out():
     assert apart == {("youtube", "video"), ("youtube", "short"), ("tiktok", "story"), ("twitch", "story"), ("kofi", "article"), ("pinterest", "pin")}
     types = {kind["key"]: kind for kind in ALL["youtube"].platform.public()["types"]}
     assert types["video"]["leaves"] == "a private draft in YouTube Studio" and not types["poll"]["leaves"]
-
-
-async def test_the_story_of_instagram_only_proves_the_sign_in(station, monkeypatch):
-    monkeypatch.setitem(DRIVERS, "instagram", Driver(instagram.PLATFORM, station.publish))
-    account = station.account("instagram")
-    station.checkup.start_one(account, "story")
-    await station.finish()
-    assert (station.check(account, "story")["status"], station.check(account, "story")["message"]) == ("passed", checkup.SIGN_IN_ONLY)
 
 
 async def test_the_key_of_an_official_access_is_tried(station, monkeypatch):
