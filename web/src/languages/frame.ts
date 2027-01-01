@@ -134,7 +134,7 @@ export const frame = {
   'The browser window is closed.': 'Das Browserfenster ist geschlossen.',
   'Connect again': 'Neu verbinden',
   'Text to paste into the browser': 'Text, der in den Browser eingefügt wird',
-  'Click a field above, then paste text or a password here': 'Oben ein Feld anklicken, dann hier Text oder Passwort einfügen',
+  'Click a field in the window first. Then paste here, or right there': 'Erst im Fenster ein Feld anklicken. Dann hier einfügen oder direkt dort',
   'Insert': 'Einfügen',
   'Enter': 'Enter',
   'Tab': 'Tab',
