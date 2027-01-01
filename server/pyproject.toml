@@ -18,7 +18,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-instagram = ["instagrapi==3.2.26"]
 dev = ["pytest", "pytest-asyncio", "pytest-xdist", "ruff"]
 
 [project.scripts]

@@ -47,7 +47,7 @@ WORKDIR /data
 VOLUME /data
 
 ENV HOME=/data CASTWERK_DATA=/data CASTWERK_WEB=/app/web CASTWERK_CHROMIUM=/usr/local/bin/castwerk-chromium CASTWERK_HOST=0.0.0.0
-EXPOSE 8420
+EXPOSE 8420 8421
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD ["/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8420/api/health', timeout=4)"]
 ENTRYPOINT ["tini", "-g", "--", "/opt/venv/bin/castwerk"]

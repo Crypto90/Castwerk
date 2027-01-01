@@ -554,12 +554,19 @@ def test_which_types_are_left_out():
     assert types["video"]["leaves"] == "a private draft in YouTube Studio" and not types["poll"]["leaves"]
 
 
-async def test_the_story_of_instagram_only_proves_the_sign_in(station, monkeypatch):
+async def test_the_story_of_instagram_needs_a_key(station, monkeypatch):
+    """Whoever posts no stories has none, and that is no problem."""
     monkeypatch.setitem(DRIVERS, "instagram", Driver(instagram.PLATFORM, station.publish))
     account = station.account("instagram")
+    station.db.update("accounts", account, status="needs_login")
     station.checkup.start_one(account, "story")
     await station.finish()
-    assert (station.check(account, "story")["status"], station.check(account, "story")["message"]) == ("passed", checkup.SIGN_IN_ONLY)
+    assert (station.check(account, "story")["status"], station.check(account, "story")["message"]) == ("passed", checkup.PASSED)
+    assert station.db.one("SELECT status FROM accounts")["status"] == "needs_login"  # it says nothing about the sign-in in the browser
+    station.db.update("accounts", account, secrets="")
+    station.checkup.start_one(account, "story")
+    await station.finish()
+    assert (station.check(account, "story")["status"], station.check(account, "story")["message"]) == ("skipped", checkup.NO_KEY)
 
 
 async def test_the_key_of_an_official_access_is_tried(station, monkeypatch):

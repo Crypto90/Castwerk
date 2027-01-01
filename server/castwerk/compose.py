@@ -116,6 +116,8 @@ def check_target(db: Database, post: dict, account: dict, post_type: str, option
             errors.append(f"{option.label} has to be true or false")
     if driver.platform.method == "browser" and not kind.method and account["status"] != "connected":
         notes.append("sign in to this account first")
+    if kind.needs_key and not account.get("secrets"):
+        errors.append("needs an access token, enter it in the settings of this account")
     method = kind.method or driver.platform.method
     if method == "token" and merged.get("mode") == "assist":
         errors.append(f"{driver.platform.name} has no button you could press, choose automatic")

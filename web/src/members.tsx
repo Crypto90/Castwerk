@@ -23,8 +23,8 @@ export function useConnects() {
   const store = useStore()
   return ({ brand_id, platform }: Pick<Account, 'brand_id' | 'platform'>, kind = ''): { mine: boolean; who: string } => {
     const found = store.platform(platform)
-    // A story through the phone is the only thing that somebody else connects than the rest of the account.
-    const method = found?.types.find((type) => type.key === kind)?.method === 'phone' ? 'phone' : found?.method
+    // A story may go through the phone or with a key, and then somebody else connects it than the rest of the account.
+    const method = found?.types.find((type) => type.key === kind)?.method ?? found?.method
     const managers = method === 'token' || (method === 'browser' && !!store.state.locked)
     return {
       mine: store.me.owner || (managers && store.may(brand_id, 'manager')),

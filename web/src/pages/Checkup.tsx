@@ -19,16 +19,13 @@ type Check = One & {
   alone: string
   /** Only the owner starts what takes a phone */
   may_start: boolean
-  /** Not even a good result says that the post type itself works */
-  sign_in_only: boolean
 }
 /** Of the projects that this person manages. `silent` are those that send no message about a problem. */
 type State = { running: boolean; current: One | null; left: number; waits: string; last_run: string | null; next_run: string | null; silent: number[]; checks: Check[] }
 
 /** The word, the color and the sign of a result. */
-const LOOKS: Record<Result | 'alone' | 'signed_in', [Text, string, string]> = {
+const LOOKS: Record<Result | 'alone', [Text, string, string]> = {
   passed: ['Works', 'ok', 'M5 12.5 10 17 19 7'],
-  signed_in: ['The sign-in works', '', 'M5 12.5 10 17 19 7'],
   failed: ['Problem', 'bad', 'M6 6l12 12M18 6 6 18'],
   skipped: ['Not checked', 'warn', 'M12 5v8.5m0 5h.01'],
   running: ['Running now', 'air', 'M12 4a8 8 0 1 0 8 8'],
@@ -36,7 +33,7 @@ const LOOKS: Record<Result | 'alone' | 'signed_in', [Text, string, string]> = {
   alone: ['Not included', 'apart', 'M6 12h12'],
   '': ['Never checked', '', 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z'],
 }
-const lookOf = (check: Check) => LOOKS[check.status === 'passed' && check.sign_in_only ? 'signed_in' : check.status || (check.alone ? 'alone' : '')]
+const lookOf = (check: Check) => LOOKS[check.status || (check.alone ? 'alone' : '')]
 const Sign = ({ check }: { check: Check }) => (
   <svg className={check.status === 'running' ? 'turns' : ''} width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <path d={lookOf(check)[2]} />
@@ -78,7 +75,7 @@ function Panel() {
   const label = (one: One) => store.account(one.account_id)?.label ?? ''
   const typeOf = (one: One) => store.platform(store.account(one.account_id)?.platform ?? '')?.types.find((type) => type.key === one.post_type)
   const checks = state?.checks ?? []
-  const count = (status: Result) => checks.filter((check) => check.status === status && !(status === 'passed' && check.sign_in_only)).length
+  const count = (status: Result) => checks.filter((check) => check.status === status).length
   const shown = accounts
     .map((account) => ({ account, checks: checks.filter((check) => check.account_id === account.id && (all || isProblem(check))) }))
     .filter((group) => group.checks.length > 0)

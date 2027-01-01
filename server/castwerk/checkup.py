@@ -44,7 +44,7 @@ TOGETHER = {"subreddit": ("flair",)}  # a flair belongs to its community, so bot
 NO_SECRET = ("server", "chat", "handle")  # without these names a message says little
 
 PASSED = "Everything worked up to the last step. Nothing was published."
-SIGN_IN_ONLY = "The sign-in works. More cannot be checked here, because this goes through the interface of the phone app."
+NO_KEY = "This needs an access token. Enter it in the settings of the account, then check again."
 NOT_STOPPED = "The driver did not stop before the last step."
 SIGNED_OUT = "This account is not connected. Sign in or renew its key, then check again."
 WINDOW = "The browser window of this account is open. Close it, then check again."
@@ -108,7 +108,7 @@ class Checkup:
                 checks.append({
                     "account_id": account["id"], "post_type": kind.key, "status": row.get("status", ""), "message": tr(row.get("message", "")),
                     "hint": tr(row.get("hint", "")), "shot": row.get("shot", ""), "checked_at": row.get("checked_at"), "alone": tr(alone(platform, kind, owner)),
-                    "may_start": owner or _method(account, kind.key) != "phone", "sign_in_only": _through_the_app(platform, kind),
+                    "may_start": owner or _method(account, kind.key) != "phone",
                 })
         now, waiting = self._of(projects)
         waits = ""
@@ -325,7 +325,10 @@ class Checkup:
         if _method(account, item.post_type) == "phone" and self._phone_taken(account["id"]):
             return PHONE_TAKEN
         platform = DRIVERS[account["platform"]].platform
-        return self._options(account, platform, platform.type(item.post_type))[1]
+        kind = platform.type(item.post_type)
+        if kind.needs_key and not account["secrets"]:
+            return NO_KEY
+        return self._options(account, platform, kind)[1]
 
     def _phone_taken(self, account_id: int) -> bool:
         phone = self.publisher.phone
@@ -371,9 +374,8 @@ class Checkup:
         except PostFirst:
             return None
         except StopBeforeSending as stop:
-            self.publisher._works(account["id"])
-            message = SIGN_IN_ONLY if _through_the_app(driver.platform, kind) else PASSED
-            result = {"status": "passed", "message": message, "hint": " ".join(warnings), "shot": getattr(stop, "shot", "")}
+            self.publisher._works(account["id"], kind)
+            result = {"status": "passed", "message": PASSED, "hint": " ".join(warnings), "shot": getattr(stop, "shot", "")}
         except BrowserBusy:  # somebody opened the window a moment ago
             return {"status": "skipped", "message": WINDOW}
         except Exception as error:
@@ -450,7 +452,7 @@ class Checkup:
             account=account, secrets=self.vault.open(account["secrets"]), post_type=kind.key, text=TEXT if kind.max_text else "", title=TITLE,
             link=LINK if kind.needs_link else "", options=options, files=files, config=self.publisher.config, browsers=self.browsers,
             phone=self.publisher.phone, mode="rehearse", log=log, _commit=never, _uncommit=lambda: None,
-            cover=await self.publisher.cover(kind, {"cover_at": options.get("cover_at")}, files),
+            cover=await self.publisher.cover(kind, {"cover_at": options.get("cover_at")}, files), handout=self.publisher.handout,
         )
 
     async def _media(self, kind: PostType) -> list[dict]:
@@ -553,10 +555,6 @@ class Checkup:
 def _method(account: dict, post_type: str) -> str:
     platform = DRIVERS[account["platform"]].platform
     return platform.type(post_type).method or platform.method
-
-
-def _through_the_app(platform: Platform, kind: PostType) -> bool:
-    return platform.method == "browser" and kind.method == "token"
 
 
 def alone(platform: Platform, kind: PostType, owner: bool = True) -> str:

@@ -119,7 +119,7 @@ def fill(client, samples: Path) -> None:
 def profile(config: Config, account: int) -> None:
     folder = config.profiles_dir / str(account)
     deep = "Default/IndexedDB/https_www.example.com_0.indexeddb.leveldb/" + "x" * 120 + "/ü 1.ldb"
-    for name in ("Default/Network/Cookies", "Local State", "instagrapi.json", "Default/Empty", deep):
+    for name in ("Default/Network/Cookies", "Local State", "settings.json", "Default/Empty", deep):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(b"" if name.endswith("Empty") else f"signed in as {account}: {name}".encode())
     for name in ("Default/Cache/Cache_Data/f_1", "Default/Code Cache/js/1", "Default/Service Worker/CacheStorage/1/2", "Default/GPUCache/data_0", "Crashpad/1.dmp"):

@@ -16,6 +16,7 @@ from ..media import MediaRule
 if TYPE_CHECKING:
     from ..browser import Browsers
     from ..config import Config
+    from ..handout import Handout
     from ..phone import Phone
 
 
@@ -138,6 +139,7 @@ class PostType:
     needs_title: bool = False  # a title, or a text that provides one
     options: tuple[Option, ...] = ()
     method: str = ""  # overrides the platform method: browser | token | phone
+    needs_key: bool = False  # goes through an interface of its own, with a key that the rest of the platform does without
     default_mode: str = ""  # overrides the platform default: auto | assist
     note: str = ""
     alt_text: str = "image"  # which files take a description: "image", "all" or "" for none
@@ -254,6 +256,7 @@ class Job:
     _commit: Callable[[], None]
     _uncommit: Callable[[], None]
     cover: Path | None = None  # a JPEG in the shape of the video
+    handout: Handout | None = None  # for a platform that fetches the files by itself
 
     def option(self, key: str, default: Any = "") -> Any:
         value = self.options.get(key)
@@ -283,6 +286,7 @@ class Job:
 
 Publish = Callable[[Job], Awaitable[Result]]
 Verify = Callable[[dict, dict], Awaitable[str]]  # (secrets, options) -> handle
+Renew = Callable[[dict], Awaitable[str]]  # secrets -> the next token
 
 
 ANSWER_LIMIT = 8 * 1024 * 1024
@@ -313,3 +317,5 @@ class Driver:
     platform: Platform
     publish: Publish
     verify: Verify | None = None  # token platforms: check the credentials, return the account name
+    check_key: Verify | None = None  # the same for a key that only some post types need, see PostType.needs_key
+    renew: Renew | None = None  # for a token that runs out, see renewal.py

@@ -132,9 +132,9 @@ async def test_the_editor_shows_the_same(desk):
     desk.post([(account, "story", {"question": "Which one?", "answers": ["This", "That"], "link": "https://www.example.com/shop"})], [picture], text="")
     page = await desk.visit("Owner", path="compose/1")
     preview = page.get_by_label("Preview", exact=True)
-    await expect(preview.locator(".asked li")).to_have_text(["This", "That"])
-    await expect(preview.locator(".sticker").first).to_have_text("example.com")
     await expect(preview.locator(".blur")).to_have_count(1)  # a square picture gets the shape of a story
+    await expect(preview).not_to_contain_text("example.com")  # Meta's interface has neither link stickers nor polls
+    await expect(preview).not_to_contain_text("That")
 
 
 async def test_a_file_that_the_browser_cannot_play_has_its_picture(desk, config, samples):

@@ -32,6 +32,7 @@ from .compose import check_target
 from .config import Config
 from .db import Database
 from .events import Bus
+from .handout import Handout
 from .keys import ApiKeys, bearer
 from .keys import allowed as key_allowed
 from .language import CODES, HEADER, tr
@@ -43,6 +44,7 @@ from .phone import ADDRESS, Phone, PhoneError
 from .platforms import DRIVERS
 from .platforms.base import DriverError, files_in
 from .publisher import SETTINGS, Publisher, public_address
+from .renewal import Renewal, stamped
 from .vault import Sessions, Vault, check_password, hash_password
 
 LOG = logging.getLogger("castwerk")
@@ -304,6 +306,8 @@ def create_app(config: Config | None = None) -> FastAPI:
     phone = Phone(config, db)
     drawing = asyncio.Semaphore(2)  # thumbnails at the same time
     publisher = Publisher(config, db, bus, vault, browsers, pipeline, phone)
+    handout = publisher.handout = Handout(config.files_url, config.files_host, config.files_port)
+    renewal = Renewal(db, bus, vault)
     checks = checkup.Checkup(publisher)
     watchers = live.Watchers(db, bus, vault, publisher)
 
@@ -337,6 +341,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     bus.send("accounts")
                 await asyncio.to_thread(pipeline.prune, db.setting("cache_gb", SETTINGS["cache_gb"]) * 1024 * MB)
                 await asyncio.to_thread(_prune_shots, config, db)
+                await renewal.sweep()
             except Exception:
                 LOG.exception("housekeeping failed")
 
@@ -352,12 +357,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                 LOG.warning("this file system has no locks: make sure that only one Castwerk uses %s", config.data_dir)
             for leftover in (*config.media_dir.glob("part-*"), *config.cache_dir.glob("*.part.*")):
                 leftover.unlink(missing_ok=True)
+            for old in config.profiles_dir.glob("*/instagrapi.json"):  # from the time before _graph.py, it holds a session
+                old.unlink(missing_ok=True)
             async with serving():
                 yield
 
     @asynccontextmanager
     async def serving():
-        tasks = [asyncio.create_task(job) for job in (publisher.run(), housekeeping(), checks.run(), watchers.run())]
+        tasks = [asyncio.create_task(job) for job in (publisher.run(), housekeeping(), checks.run(), watchers.run(), handout.run())]
         yield
         for task in tasks:
             task.cancel()
@@ -786,6 +793,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(409, "this platform is not supported any more")
         return driver
 
+    async def key_of(driver, account: dict) -> tuple[str, str]:
+        """Whom the key for some of the post types belongs to, and what is wrong with it."""
+        try:
+            handle = await driver.check_key(vault.open(account["secrets"]), account["options"])
+        except (DriverError, ValueError) as error:
+            return account["handle"], str(error)[:1000]
+        return handle, "" if handout.address else "the access token works, but stories also need CASTWERK_FILES_URL, see docs/INSTAGRAM.md"
+
     async def verify(account: dict) -> dict:
         """Test the stored credentials or the browser sign-in and remember the outcome."""
         driver = driver_of(account)
@@ -799,6 +814,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 status = "connected"
             else:
                 status = "connected" if browsers.signed_in(account["id"], driver.platform.login_cookies) else "needs_login"
+                if driver.check_key and account["secrets"]:  # only some post types need it, so it says nothing about the sign-in
+                    handle, note = await key_of(driver, account)
         except (DriverError, PhoneError, ValueError) as error:
             # A platform that does not answer says nothing about the sign-in.
             status, note = "connected" if status == "connected" and getattr(error, "retry", False) else "needs_login", str(error)[:1000]
@@ -826,15 +843,19 @@ def create_app(config: Config | None = None) -> FastAPI:
         await own_server(body.secrets)
         account_id = db.insert(
             "accounts", brand_id=body.brand_id, platform=body.platform, label=body.label, options=without_phone(body.options),
-            secrets=vault.seal({k: v.strip() for k, v in body.secrets.items() if v.strip()}), created_at=clock.iso(clock.now()),
+            secrets=sealed(body.platform, body.secrets), created_at=clock.iso(clock.now()),
         )
         # A profile folder left over from an earlier account with this number must never be reused.
         await asyncio.to_thread(shutil.rmtree, browsers.profile(account_id), True)
         account = need("accounts", account_id)
-        if DRIVERS[body.platform].verify:
+        if DRIVERS[body.platform].verify or DRIVERS[body.platform].check_key and account["secrets"]:
             return await verify(account)
         bus.send("accounts")
         return show_account(account)
+
+    def sealed(platform: str, entered: dict, before: dict | None = None) -> str:
+        known = {key: value.strip() for key, value in entered.items() if value.strip()}
+        return vault.seal({**(before or {}), **stamped(DRIVERS[platform], known)})
 
     async def own_server(secrets: dict) -> None:
         """Some platforms run on a server of somebody's choice, and Castwerk shows what it answers."""
@@ -856,11 +877,11 @@ def create_app(config: Config | None = None) -> FastAPI:
                 current = vault.open(account["secrets"])
             except ValueError:
                 current = {}
-            values["secrets"] = vault.seal({**current, **changed})
+            values["secrets"] = sealed(account["platform"], changed, current)
         db.update("accounts", account_id, **values)
         bus.send("accounts")
         account = need("accounts", account_id)
-        return await verify(account) if changed and driver_of(account).verify else show_account(account)
+        return await verify(account) if changed and (driver_of(account).verify or driver_of(account).check_key) else show_account(account)
 
     @app.delete("/api/accounts/{account_id}")
     async def delete_account(account_id: int):

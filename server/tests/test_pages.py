@@ -1005,7 +1005,7 @@ async def test_a_post_that_still_counts_for_the_limits(config, interface):
     ("Max", False, "instagram", "The owner has to connect"), ("Max", True, "instagram", "Open the account"), ("Ellie", False, "bluesky", "A manager of this project has"),
     ("Max", False, "bluesky", "Open the account"), ("Owner", False, "instagram", "Open the account"),
     ("Max", True, "tiktok", "The owner has to connect"),  # its story goes through the phone
-    ("Max", False, "instagram story", "The owner has to connect"),  # and this one through the sign-in of the window
+    ("Max", False, "instagram story", "Open the account"), ("Ellie", False, "instagram story", "A manager of this project has"),  # and this one with a key
 ])
 async def test_who_connects_an_account_again(config, interface, monkeypatch, name, closed_off, platform, says):
     """The advice of the server is for whoever can follow it."""
