@@ -356,7 +356,7 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
           )}
         </div>
 
-        <aside className="preview-side">
+        <aside ref={measure} className="preview-side">
           <section className="panel stack" aria-label={t('When')}>
             <Segmented pairs label={t('When')} value={draft.when} onChange={(when) => set({ when })} options={[['schedule', t('At a time')], ['queue', t('Next free slot')], ['live', t('When I go live')], ['now', t('Now')]]} />
             {draft.when === 'schedule' && (
@@ -395,6 +395,14 @@ function Writer({ id, query }: { id: number; query: URLSearchParams }) {
       {library && <LibrarySheet brand={brand.id} chosen={draft.media} onClose={() => setLibrary(false)} onChange={(media) => set({ media })} />}
     </>
   )
+}
+
+/** Tells the styles how tall something is. */
+const measure = (box: HTMLElement | null) => {
+  if (!box) return
+  const watch = new ResizeObserver(() => box.style.setProperty('--own', `${box.offsetHeight}px`))
+  watch.observe(box)
+  return () => watch.disconnect()
 }
 
 /** Nothing can be posted yet. Only a manager can do something about it. */

@@ -161,11 +161,11 @@ function Answers({ id, option, values, onChange }: { id: string; option: Option;
   )
 }
 
-/** A place on the picture. The preview is where it is chosen, so here is only the way back. */
+/** A place on the picture. The preview is where it is chosen, so here is only the way back. The button is always there, or the preview would jump. */
 const PlaceField = ({ option, moved, onReset }: { option: Option; moved: boolean; onReset: () => void }) => (
   <div className="field">
     <span className="label">{option.label}</span>
-    {moved && <button type="button" className="btn small" style={{ justifySelf: 'start' }} onClick={onReset}>{t('Back to the usual place')}</button>}
+    <button type="button" className="btn small" style={{ justifySelf: 'start' }} disabled={!moved} onClick={onReset}>{t('Back to the usual place')}</button>
     <span className="help">{option.help}</span>
   </div>
 )
